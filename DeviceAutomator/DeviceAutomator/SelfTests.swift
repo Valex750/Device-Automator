@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum SelfTests {
@@ -287,6 +288,68 @@ enum SelfTests {
             SessionFailure.classify("This session identifier is currently in use") == .identifierInUse,
             "identifier-in-use is unchanged"
         )
+
+        // The exact texts Xcode and mcpbridge send.
+        let expired = #"{"data":"Session with that key doesn't exist. To recover, start a new session by calling DeviceInteractionStartWorkspaceSession","type":"error"}"#
+        let unreachable = "The Xcode this bridge is pinned to (pid 4242) is no longer reachable. Restart this MCP connection."
+        let mismatch = #"{"data":"Target device doesn't match the requested session, likely modified by a concurrent agent. To recover, close the session and start a new one for that device.","type":"error"}"#
+        expect(SessionFailure.classify(expired) == .sessionNotFound, "an expired session key is session-not-found")
+        expect(SessionFailure.classify(unreachable) == .bridgeLost, "a pinned Xcode that quit is a lost bridge")
+        expect(SessionFailure.classify(mismatch) == .deviceMismatch, "a session for another device is a mismatch")
+        expect(SessionFailure.classify("Xcode MCP is not connected. Open Xcode and enable Intelligence → Allow external agents.") == .bridgeLost, "a dead bridge process is a lost bridge")
+        for text in ["Xcode MCP closed the connection.", "Xcode MCP timed out after 90s.", "Xcode MCP read failed (5)."] {
+            expect(SessionFailure.classify(text) == .interrupted, "a request cut off mid-call is interrupted: \(text)")
+        }
+        let launchMissing = #"{"type":"error","data":"Launch session has not been found. Make sure the project builds."}"#
+        expect(SessionFailure.classify(launchMissing) == .other, "a missing launch session is not a missing DeviceInteraction session")
+        expect(SessionFailure.isRecoverableStartFailure(mismatch), "a mismatch is cured by a new session")
+        expect(!SessionFailure.isRecoverableStartFailure(unreachable), "new identifiers cannot revive a lost Xcode")
+
+        for text in [expired, unreachable, mismatch] {
+            let kind = SessionFailure.classify(text)
+            expect(SessionFailure.recovery(for: kind, command: "t 10 20") == .resend, "a gesture that never reached the app is resent: \(kind)")
+            expect(SessionFailure.recovery(for: kind, command: "") == .resend, "observe is resent: \(kind)")
+        }
+        for kind in [SessionFailureKind.interrupted, .statefulAction, .identifierInUse] {
+            expect(SessionFailure.recovery(for: kind, command: "t 10 20") == .observeOnly, "a gesture that may have landed is never resent: \(kind)")
+            expect(SessionFailure.recovery(for: kind, command: "") == .resend, "observe is always safe to repeat: \(kind)")
+        }
+        for kind in [SessionFailureKind.other, .deviceRejected, .missingKey] {
+            expect(SessionFailure.recovery(for: kind, command: "") == .none, "an unrelated failure is reported: \(kind)")
+        }
+        expect(
+            SessionFailure.installFallbackNote(for: .sessionNotFound)
+                == "Session had expired; rebuilt with xcodebuild. The next observe reconnects by itself.",
+            "an expired session gives one short install line"
+        )
+        for kind in [SessionFailureKind.deviceMismatch, .bridgeLost, .interrupted] {
+            let note = SessionFailure.installFallbackNote(for: kind)
+            expect(note != nil && note?.contains("\n") == false, "a finished session gives one short install line: \(kind)")
+        }
+        expect(SessionFailure.installFallbackNote(for: .other) == nil, "an unrecognised install failure keeps its full text")
+
+        expect(InteractionEngine.isLive(hasKey: true, bridgeRunning: true, xcodePID: getpid()), "a session in a running Xcode is live")
+        expect(InteractionEngine.isLive(hasKey: true, bridgeRunning: true, xcodePID: nil), "a headless Xcode is trusted until it errors")
+        expect(!InteractionEngine.isLive(hasKey: true, bridgeRunning: false, xcodePID: nil), "a dead bridge has no live session")
+        expect(!InteractionEngine.isLive(hasKey: false, bridgeRunning: true, xcodePID: nil), "no key means no session")
+        let quit = Process()
+        quit.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        if (try? quit.run()) != nil {
+            quit.waitUntilExit()
+            expect(!InteractionEngine.isLive(hasKey: true, bridgeRunning: true, xcodePID: quit.processIdentifier), "a session dies with its Xcode even while mcpbridge runs")
+        }
+
+        let twoSims = [
+            DeviceSummary(name: "Phone A", identifier: "AAAA", udid: "AAAA"),
+            DeviceSummary(name: "Phone B", identifier: "BBBB", udid: "BBBB"),
+            DeviceSummary(name: "Twin", identifier: "CCCC", udid: "CCCC"),
+            DeviceSummary(name: "Twin", identifier: "DDDD", udid: "DDDD"),
+        ]
+        expect(DeviceSummary.sameDevice("aaaa", "AAAA", in: []), "a device selector ignores case")
+        expect(DeviceSummary.sameDevice("Phone A", "AAAA", in: twoSims), "a name and a UDID can name one device")
+        expect(!DeviceSummary.sameDevice("AAAA", "BBBB", in: twoSims), "two UDIDs are two devices")
+        expect(!DeviceSummary.sameDevice("Twin", "CCCC", in: twoSims), "a shared name does not identify a device")
+        expect(!DeviceSummary.sameDevice("X", "Y", in: twoSims), "unknown devices are not the same device")
 
         let xcode270 = XcodeInstall(appPath: "/Applications/Xcode.app", iosVersion: "27.0", runningPID: nil)
         let xcode271 = XcodeInstall(appPath: "/Applications/Xcode_27.1.app", iosVersion: "27.1", runningPID: 4242)

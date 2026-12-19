@@ -17,6 +17,14 @@ struct DeviceSummary: Codable, Sendable {
     func matches(_ selector: String) -> Bool {
         [identifier, udid, name].contains { $0?.caseInsensitiveCompare(selector) == .orderedSame }
     }
+
+    /// True when both selectors name one and the same device. A name shared by several
+    /// devices proves nothing, so it does not count.
+    static func sameDevice(_ lhs: String, _ rhs: String, in devices: [DeviceSummary]) -> Bool {
+        if lhs.caseInsensitiveCompare(rhs) == .orderedSame { return true }
+        let left = devices.indices.filter { devices[$0].matches(lhs) }
+        return left.count == 1 && left == devices.indices.filter { devices[$0].matches(rhs) }
+    }
 }
 
 /// One row of `devicectl device info displays`.

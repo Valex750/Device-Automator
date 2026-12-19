@@ -261,10 +261,12 @@ The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that l
 | Symptom | Action |
 | --- | --- |
 | MCP **Not connected** | Reconnect the client's MCP server (`mcp_auth` where available). The new proxy attaches to the existing daemon. |
-| identifier in use / recently used / `IDEStatefulActionError` / no session key / session not found | `reset_session`, then `observe`. Do not kill. Do not wait for a human cooldown. |
+| Session expired (about 2 minutes idle), the pinned Xcode quit, or the call names another device | Nothing. The next call starts a new session by itself and, when the old one is known not to have received the gesture, sends it once more. No `reset_session` needed. |
+| `Xcode did not confirm this gesture, so it may have landed` | Xcode timed out or hung up mid-gesture. It was not sent again. Check the returned screen, then repeat the gesture only if it had no effect. |
+| identifier in use / recently used / `IDEStatefulActionError` / no session key, still failing after a second `observe` | `reset_session`, then `observe`. Do not kill. Do not wait for a human cooldown. |
 | `applicationState: NotRun` but `hierarchyPath` is a live tree | Trust the tree. Do not `install_and_run` for that reason. |
 | Tempted to open `screenshotPath` to "see the UI" | Search the `.txt` at `hierarchyPath` instead. PNG only after that search cannot answer. |
-| `install_and_run` mentions xcodebuild fallback | Session is still the live one. Continue with `observe`. |
+| `install_and_run` says it rebuilt with xcodebuild | The app is installed and launched. Continue with `observe`; it reconnects if the session had ended. |
 | `Xcode cannot drive device …` | Xcode refused the device. The message names the Xcode used and the ones installed. Open an Xcode whose iOS SDK covers the device's `osVersion`, or pin one with `DEVICE_AUTOMATOR_XCODE` ([below](#which-xcode-drives-a-device)). Do not retry: new identifiers cannot help. |
 | Allow dialog / no iOS 27+ runtime / empty signing identities | Stop and ask the user. |
 | Several `DeviceAutomator` PIDs, one `--daemon` | Expected. Do not kill. |
@@ -326,7 +328,7 @@ DeviceInteraction runs inside Xcode, so the Xcode that answers decides which dev
 3. Keep those whose iOS SDK covers the device's major.minor (a 27.0.1 device is covered by the 27.0 SDK). Prefer an open Xcode, then the `xcode-select`ed one, then the newest SDK. If none covers it, try them all and let Xcode report the mismatch.
 4. Attach `mcpbridge` to that Xcode's own process (`MCP_XCODE_PID` is set when it is open) and run `xcodebuild`, `simctl` and `devicectl` with its `DEVELOPER_DIR`.
 
-The choice is logged in `engine.log` (`session: using Xcode_27.1.app …`). To override it for every device, set `DEVICE_AUTOMATOR_XCODE=/Applications/Xcode_27.1.app` (an `.app` or its `Contents/Developer`) in the MCP server's environment. A session lives inside one Xcode: `reset_session` before driving a device that needs a different one.
+The choice is logged in `engine.log` (`session: using Xcode_27.1.app …`). To override it for every device, set `DEVICE_AUTOMATOR_XCODE=/Applications/Xcode_27.1.app` (an `.app` or its `Contents/Developer`) in the MCP server's environment. A session drives one device inside one Xcode: a call that names another `device` ends it and starts a new one for that device.
 
 The first session on a newly chosen Xcode can raise that Xcode's own **"Allow 'DeviceAutomator' to access Xcode?"** dialog. Ask the user to click **Allow**.
 
@@ -366,7 +368,9 @@ install_and_run   when the daemon has NO live DeviceInteraction session
 
 ```
 observe / tap / double_tap / swipe / type / press_button / shake / set_orientation
-  → if daemon already has sessionKey: reuse it
+  → if daemon has a live session for this device: reuse it
+       (live = key, mcpbridge and the pinned Xcode all still there)
+  → if it is for another device: EndSession, then start one for this device
   → else:
        XcodeOpenWorkspace | XcodeListWindows  → workspace/tab id
        mint unique sessionIdentifier  "Device Automator <8 hex>"
@@ -376,6 +380,8 @@ observe / tap / double_tap / swipe / type / press_button / shake / set_orientati
        persist key in interaction-session.json
        on in-use / no key / stateful error: EndSession that id, mint another, backoff
   → DeviceInteractionSynthesize  (empty command = observe only)
+       session expired / device mismatch / Xcode gone: new session, send once more
+       timeout / connection closed mid-call: new session, observe only, say it may have landed
   → rewrite applicationState NotRun → Running when a hierarchy was captured
   → artifacts under /var/folders/…/T/ActionArtifacts/default/
        filenames use the session id, e.g. Device Automator FA002CBC-…-hierarchy.txt
@@ -384,7 +390,8 @@ observe / tap / double_tap / swipe / type / press_button / shake / set_orientati
 install_and_run   when the daemon HAS a live session
   → DeviceInteractionInstallAndRun(existing interactionSessionKey)
   → on failure: same xcodebuild + devicectl/simctl path as cold install
-  → does NOT StartSession and does NOT replace the live key
+       (a session that expired or lost its Xcode is cleared; the next observe starts a new one)
+  → does NOT StartSession
 ```
 
 `end_session` / `reset_session` call Xcode `DeviceInteractionEndSession`, clear the key, keep the daemon and mcpbridge. The next `observe` / `tap` mints a **new** identifier. Prefer leaving the session open. Use `reset_session` when the session is wedged.

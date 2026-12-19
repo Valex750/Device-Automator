@@ -13,11 +13,26 @@ final class InteractionEngine {
     private(set) var sessionKey: String?
     private var workspaceID: String?
     private var currentIdentifier: String?
+    /// The device the live session was started for, as the caller named it.
+    private var sessionDevice: String?
 
-    var hasLiveSession: Bool { sessionKey != nil && client?.isConnected == true }
+    var hasLiveSession: Bool {
+        Self.isLive(
+            hasKey: sessionKey != nil,
+            bridgeRunning: client?.isConnected == true,
+            xcodePID: clientInstall?.runningPID
+        )
+    }
+
+    /// mcpbridge outlives the Xcode it is pinned to, so a running bridge proves nothing once that
+    /// Xcode has quit. A headless Xcode has no known pid; its loss shows up as an error instead.
+    static func isLive(hasKey: Bool, bridgeRunning: Bool, xcodePID: Int32?) -> Bool {
+        hasKey && bridgeRunning && (xcodePID.map(ProcessLiveness.isAlive) ?? true)
+    }
 
     func endSession(disconnectClient: Bool = false) {
-        if let client {
+        // Without a live session there is nothing left that could answer an end call.
+        if hasLiveSession, let client {
             if let sessionKey {
                 _ = try? client.callTool(
                     "DeviceInteractionEndSession",
@@ -39,11 +54,34 @@ final class InteractionEngine {
         sessionKey = nil
         currentIdentifier = nil
         workspaceID = nil
+        sessionDevice = nil
         PersistedSessionStore.clear()
         if disconnectClient {
-            client?.disconnect()
-            client = nil
+            discardClient()
         }
+    }
+
+    private func discardClient() {
+        client?.disconnect()
+        client = nil
+    }
+
+    /// Clears a session that failed with `kind`, so the next call starts a fresh one.
+    private func dropSession(after kind: SessionFailureKind) {
+        // A lost Xcode cannot end its sessions; drop the bridge first so nothing is asked of it.
+        if kind == .bridgeLost { discardClient() }
+        endSession(disconnectClient: kind == .interrupted)
+    }
+
+    /// Ends the live session when it drives a device other than `device`.
+    private func endSessionIfForOtherDevice(than device: String) {
+        guard hasLiveSession, let current = sessionDevice, current != device else { return }
+        if DeviceSummary.sameDevice(current, device, in: (try? DeviceControl.listDevices()) ?? []) {
+            sessionDevice = device
+            return
+        }
+        EngineLog.write("session: ending session for '\(current)'; this call drives '\(device)'")
+        endSession(disconnectClient: false)
     }
 
     func resetSession() {
@@ -80,6 +118,7 @@ final class InteractionEngine {
         sessionKey = nil
         currentIdentifier = nil
         workspaceID = nil
+        sessionDevice = nil
     }
 
     func boot(device: String) throws -> String {
@@ -104,10 +143,17 @@ final class InteractionEngine {
     func installAndRun(target: AppTarget, device: String, config: Config) throws -> String {
         // A live DeviceInteraction session must not be replaced. Rebuild through
         // that session, or via xcodebuild + simctl/devicectl, then keep observe/tap on it.
+        endSessionIfForOtherDevice(than: device)
         if hasLiveSession {
             do {
                 return try deviceInteractionInstall(target: target, device: device)
             } catch {
+                let kind = SessionFailure.classify(error.localizedDescription)
+                if let note = SessionFailure.installFallbackNote(for: kind) {
+                    EngineLog.write("session: install dropped the session (\(kind)): \(error.localizedDescription)")
+                    dropSession(after: kind)
+                    return "\(note)\n\(try buildInstallLaunch(target: target, device: device, config: config))"
+                }
                 let fallback = try buildInstallLaunch(target: target, device: device, config: config)
                 return "Apple DeviceInteraction install failed on the existing session (\(error.localizedDescription)). Rebuilt with xcodebuild/devicectl without opening a second session.\n\(fallback)"
             }
@@ -122,13 +168,23 @@ final class InteractionEngine {
         } catch {
             let text = error.localizedDescription
             let kind = SessionFailure.classify(text)
-            guard kind == .sessionNotFound || kind == .identifierInUse || kind == .statefulAction else {
-                throw error
+            let recovery = SessionFailure.recovery(for: kind, command: command)
+            guard recovery != .none else { throw error }
+            EngineLog.write("session: recovering from \(kind) (\(recovery)): \(text)")
+            dropSession(after: kind)
+            guard recovery == .observeOnly else {
+                try ensureSession(target: target, device: device)
+                return ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command))
             }
-            EngineLog.write("session: synthesize recovered from \(kind)")
-            endSession(disconnectClient: false)
-            try ensureSession(target: target, device: device)
-            return try ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command))
+            do {
+                try ensureSession(target: target, device: device)
+                let screen = ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: ""))
+                return "\(SessionFailure.mayHaveLandedNote)\n\(screen)"
+            } catch let observeError {
+                throw DeviceAutomatorError.commandFailed(
+                    "Xcode did not confirm this gesture (\(text)), so it may have landed. It was not sent again, and the screen could not be read: \(observeError.localizedDescription) Call observe before repeating it."
+                )
+            }
         }
     }
 
@@ -207,7 +263,20 @@ final class InteractionEngine {
     }
 
     private func ensureSession(target: AppTarget, device: String) throws {
+        endSessionIfForOtherDevice(than: device)
         if hasLiveSession { return }
+        do {
+            try startSession(target: target, device: device)
+        } catch {
+            // A bridge kept from an earlier session can be pinned to an Xcode that is gone.
+            guard SessionFailure.classify(error.localizedDescription) == .bridgeLost else { throw error }
+            EngineLog.write("session: start found a lost Xcode, reconnecting: \(error.localizedDescription)")
+            discardClient()
+            try startSession(target: target, device: device)
+        }
+    }
+
+    private func startSession(target: AppTarget, device: String) throws {
         let install = XcodeToolchain.select(forDevice: device)
         let client = try connected(using: install)
         if let install {
@@ -230,6 +299,7 @@ final class InteractionEngine {
                 case .started(let key):
                     sessionKey = key
                     currentIdentifier = identifier
+                    sessionDevice = device
                     persist(identifier: identifier, key: key)
                     EngineLog.write("session: ready id='\(identifier)' key='\(key)'")
                     return
@@ -243,6 +313,7 @@ final class InteractionEngine {
                 }
             } catch {
                 lastError = error.localizedDescription
+                if SessionFailure.classify(lastError) == .bridgeLost { throw error }
                 bestEffortEnd(client: client, identifier: identifier)
                 if !SessionFailure.isRecoverableStartFailure(lastError) {
                     throw error
@@ -304,13 +375,14 @@ final class InteractionEngine {
             if MCPResult.isUnavailable(workspace) {
                 workspaceUnavailable = true
             } else {
-                return interpretStart(workspace, identifier: identifier)
+                return try interpretStart(workspace, identifier: identifier)
             }
         } catch {
             let text = error.localizedDescription
             if SessionFailure.classify(text) == .deviceRejected {
                 return .rejected(text)
             }
+            if SessionFailure.classify(text) == .bridgeLost { throw error }
             // Any recognized session failure may have created state for this id;
             // only fall back to StartSession when the workspace tool itself failed.
             if SessionFailure.isRecoverableStartFailure(text) {
@@ -329,7 +401,7 @@ final class InteractionEngine {
             if MCPResult.isUnavailable(started) {
                 return .burned(try MCPResult.flatten(started))
             }
-            return interpretStart(started, identifier: identifier)
+            return try interpretStart(started, identifier: identifier)
         } catch {
             let text = error.localizedDescription
             if SessionFailure.classify(text) == .deviceRejected {
@@ -342,7 +414,7 @@ final class InteractionEngine {
         }
     }
 
-    private func interpretStart(_ started: Any, identifier: String) -> StartResult {
+    private func interpretStart(_ started: Any, identifier: String) throws -> StartResult {
         let text = (try? MCPResult.flatten(started)) ?? String(describing: started)
         if let key = MCPResult.sessionKey(in: started) {
             return .started(key: key)
@@ -350,9 +422,11 @@ final class InteractionEngine {
         switch SessionFailure.classify(text) {
         case .deviceRejected:
             return .rejected(text)
-        case .identifierInUse, .sessionNotFound, .statefulAction:
+        case .bridgeLost:
+            throw DeviceAutomatorError.commandFailed(text)
+        case .identifierInUse, .sessionNotFound, .statefulAction, .deviceMismatch:
             return .burned(text)
-        case .missingKey, .other:
+        case .missingKey, .interrupted, .other:
             // Apple's own skills pass the human-friendly sessionIdentifier as the
             // later interactionSessionKey. Prefer that over leaving an orphan.
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
