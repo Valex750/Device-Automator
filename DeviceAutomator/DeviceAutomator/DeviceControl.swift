@@ -3,12 +3,20 @@ import Foundation
 struct DeviceSummary: Codable, Sendable {
     var name: String?
     var identifier: String?
+    var udid: String?
+    /// iOS/watchOS version as CoreDevice reports it, e.g. "27.1".
+    var osVersion: String?
     var reality: String?
     var deviceType: String?
     var platform: String?
     var bootState: String?
     var connectionState: String?
     var transport: String?
+
+    /// True when `selector` names this device by identifier, UDID, or name.
+    func matches(_ selector: String) -> Bool {
+        [identifier, udid, name].contains { $0?.caseInsensitiveCompare(selector) == .orderedSame }
+    }
 }
 
 /// One row of `devicectl device info displays`.
@@ -118,12 +126,15 @@ enum DeviceControl {
         let hardware = properties["hardware"] as? [String: Any] ?? [:]
         let state = properties["state"] as? [String: Any] ?? [:]
         let connection = properties["connection"] as? [String: Any] ?? [:]
+        let software = properties["software"] as? [String: Any] ?? [:]
         let identifier = (device["identifier"] as? String)
             ?? (properties["identifier"] as? String)
             ?? (hardware["udid"] as? String)
         return DeviceSummary(
-            name: properties["name"] as? String ?? hardware["marketingName"] as? String,
+            name: properties["name"] as? String ?? state["name"] as? String ?? hardware["marketingName"] as? String,
             identifier: identifier,
+            udid: hardware["udid"] as? String,
+            osVersion: (software["osVersionNumber"] as? [String: Any])?["stringValue"] as? String,
             reality: hardware["reality"] as? String,
             deviceType: hardware["deviceType"] as? String,
             platform: hardware["platform"] as? String,

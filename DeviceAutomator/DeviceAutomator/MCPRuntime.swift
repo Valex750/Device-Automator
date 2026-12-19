@@ -27,7 +27,7 @@ final class ServerState {
 
 /// Minimal MCP server (JSON-RPC, Content-Length framing, NDJSON fallback).
 enum MCPRuntime {
-    static let version = "0.2.11"
+    static let version = "0.2.15"
 
     static func serve(from input: FileHandle, to output: FileHandle, state: ServerState) throws {
         var buffer = Data()
@@ -147,7 +147,7 @@ enum MCPRuntime {
             properties: ["name": stringProperty("Target name")],
             required: ["name"]
         ),
-        tool("list_devices", "List simulators and physical devices known to CoreDevice."),
+        tool("list_devices", "List simulators and physical devices known to CoreDevice, with each device's osVersion. Any iOS 27+ device works: Device Automator drives it with an installed Xcode whose iOS SDK covers that version, preferring one that is open."),
         tool(
             "boot_simulator",
             "Boot the current target's simulator (or an explicit UDID).",
@@ -269,6 +269,8 @@ enum MCPRuntime {
         config: inout Config,
         engine: InteractionEngine
     ) throws -> [String: Any] {
+        // resolveDevice picks the Xcode for the device this call drives; none unless it does.
+        ProcessRunner.developerDir = nil
         switch name {
         case "list_targets":
             return try toolResult(JSONValue.encodePretty(config))
@@ -411,14 +413,19 @@ enum MCPRuntime {
         return try toolResult(engine.synthesize(target: target, device: device, command: command))
     }
 
+    /// The device selector for this call. Also points every tool this call spawns (simctl,
+    /// devicectl, xcodebuild) at the Xcode that supports that device's iOS version.
     private static func resolveDevice(_ arguments: [String: Any], config: Config) throws -> String {
+        let device: String
         if let override = JSONValue.string(arguments, "device"), !override.isEmpty {
-            return override
+            device = override
+        } else if let configured = try config.resolvedCurrent().device, !configured.isEmpty {
+            device = configured
+        } else {
+            throw DeviceAutomatorError.missingArgument("device")
         }
-        if let device = try config.resolvedCurrent().device, !device.isEmpty {
-            return device
-        }
-        throw DeviceAutomatorError.missingArgument("device")
+        ProcessRunner.developerDir = XcodeToolchain.select(forDevice: device)?.developerDir
+        return device
     }
 
     private static func requireString(_ arguments: [String: Any], _ key: String) throws -> String {

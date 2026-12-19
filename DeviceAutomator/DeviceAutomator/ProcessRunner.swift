@@ -18,6 +18,11 @@ struct CommandResult: Sendable {
 }
 
 enum ProcessRunner {
+    /// DEVELOPER_DIR for every tool this runs (xcrun, xcodebuild, simctl, devicectl): the Xcode
+    /// that supports the device being driven. nil keeps the system's selection. Tool calls are
+    /// serialized, so the request that sets it is the one that reads it.
+    static var developerDir: String?
+
     static func run(
         executable: String,
         arguments: [String],
@@ -27,6 +32,7 @@ enum ProcessRunner {
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
+        if let developerDir { environment["DEVELOPER_DIR"] = developerDir }
         extraEnvironment.forEach { environment[$0] = $1 }
         process.environment = environment
 

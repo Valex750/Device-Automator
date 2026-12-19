@@ -31,12 +31,20 @@ enum SessionFailureKind: Equatable {
     case sessionNotFound
     case missingKey
     case statefulAction
+    /// Xcode will not drive the device at all (version, form factor, platform).
+    case deviceRejected
     case other
 }
 
 enum SessionFailure {
     static func classify(_ text: String) -> SessionFailureKind {
         let lowered = text.lowercased()
+        if lowered.contains("cannot select specified device")
+            || lowered.contains("not supported for device interaction")
+            || lowered.contains("none of the available devices are supported")
+            || lowered.contains("no devices are eligible") {
+            return .deviceRejected
+        }
         if lowered.contains("currently in use") || lowered.contains("recently used") {
             return .identifierInUse
         }
@@ -58,7 +66,7 @@ enum SessionFailure {
         switch classify(text) {
         case .identifierInUse, .sessionNotFound, .missingKey, .statefulAction:
             return true
-        case .other:
+        case .deviceRejected, .other:
             return false
         }
     }
@@ -107,6 +115,8 @@ struct PersistedSession: Codable, Equatable {
     var workspaceID: String?
     var ownerPID: Int32
     var updatedAt: TimeInterval
+    /// The Xcode app that holds the session. Absent in files written before Xcode selection.
+    var xcodePath: String?
 }
 
 enum PersistedSessionStore {

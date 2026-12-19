@@ -276,6 +276,127 @@ enum SelfTests {
             )
         }
 
+        let rejection = #"{"data":"Cannot select specified device. To recover, pick from a list of eligible devices:\nname: iPhone 18 Pro","type":"error"}"#
+        expect(SessionFailure.classify(rejection) == .deviceRejected, "Xcode refusing the device is its own failure")
+        expect(!SessionFailure.isRecoverableStartFailure(rejection), "a rejected device is not retried with new identifiers")
+        expect(
+            SessionFailure.classify("The device you are targeting is not supported for Device Interaction. Supported: iOS") == .deviceRejected,
+            "an unsupported current device is a rejection"
+        )
+        expect(
+            SessionFailure.classify("This session identifier is currently in use") == .identifierInUse,
+            "identifier-in-use is unchanged"
+        )
+
+        let xcode270 = XcodeInstall(appPath: "/Applications/Xcode.app", iosVersion: "27.0", runningPID: nil)
+        let xcode271 = XcodeInstall(appPath: "/Applications/Xcode_27.1.app", iosVersion: "27.1", runningPID: 4242)
+        let xcode280 = XcodeInstall(appPath: "/Applications/Xcode-beta.app", iosVersion: "28.0", runningPID: nil)
+        let system = "/Applications/Xcode.app"
+        expect(
+            XcodeToolchain.choose(osVersion: "27.1", from: [xcode270, xcode271], systemSelected: system) == xcode271,
+            "an iOS 27.1 device needs the Xcode 27.1 SDK even though 27.0 is xcode-select'ed"
+        )
+        expect(
+            XcodeToolchain.choose(osVersion: "27.0", from: [xcode270, xcode271], systemSelected: system) == xcode271,
+            "an open Xcode that covers the device beats a stopped system one"
+        )
+        expect(
+            XcodeToolchain.choose(osVersion: "27.1", from: [xcode270], systemSelected: system) == xcode270,
+            "with no covering Xcode the device is still tried on what exists, so Xcode reports the mismatch"
+        )
+        var stopped271 = xcode271
+        stopped271.runningPID = nil
+        expect(
+            XcodeToolchain.choose(osVersion: "27.0", from: [xcode270, stopped271], systemSelected: system) == xcode270,
+            "with nothing open the system-selected Xcode wins among those that cover the device"
+        )
+        expect(
+            XcodeToolchain.choose(osVersion: "27.1", from: [xcode270, stopped271], systemSelected: system) == stopped271,
+            "a stopped Xcode is chosen when only it covers the device"
+        )
+        expect(
+            XcodeToolchain.choose(osVersion: "28.0", from: [xcode270, xcode271, xcode280], systemSelected: system) == xcode280,
+            "a future iOS needs no code change: the Xcode that covers it is picked"
+        )
+        expect(
+            XcodeToolchain.choose(osVersion: "27.0.1", from: [xcode270], systemSelected: system) == xcode270,
+            "a point release is covered by its major.minor SDK"
+        )
+        expect(
+            XcodeToolchain.choose(osVersion: nil, from: [xcode270, xcode271], systemSelected: system) == xcode271,
+            "an unknown device version prefers the open Xcode"
+        )
+        expect(
+            XcodeToolchain.choose(osVersion: "27.1", from: [xcode270, xcode271], systemSelected: system, override: system) == xcode270,
+            "the override wins over every other rule"
+        )
+        expect(XcodeToolchain.choose(osVersion: "27.1", from: [], systemSelected: nil) == nil, "no Xcode means no choice")
+        expect(XcodeToolchain.sdkCovers("27.1", "27.0"), "a newer SDK covers an older iOS")
+        expect(!XcodeToolchain.sdkCovers("27.0", "27.1"), "an older SDK does not cover a newer iOS")
+        expect(XcodeToolchain.sdkCovers("27.0", "27.0.2"), "the patch component is ignored")
+        expect(!XcodeToolchain.sdkCovers("27.9", "28.0"), "a new major is not covered by the old one")
+        expect(
+            XcodeToolchain.appPath(fromDeveloperDir: "/Applications/Xcode_27.1.app/Contents/Developer/") == "/Applications/Xcode_27.1.app",
+            "a Developer directory maps to its app"
+        )
+        expect(
+            XcodeToolchain.appPath(fromDeveloperDir: "/Applications/Xcode.app") == "/Applications/Xcode.app",
+            "an app path is kept"
+        )
+        expect(
+            XcodeToolchain.appPath(fromDeveloperDir: "/Library/Developer/CommandLineTools") == nil,
+            "Command Line Tools have no iOS simulator SDK"
+        )
+        let ps = """
+          501 /sbin/launchd
+        37372 /Applications/Xcode_27.1.app/Contents/MacOS/Xcode
+        37384 /Applications/Xcode_27.1.app/Contents/SharedFrameworks/DVTFoundation.framework/Versions/A/XPCServices/com.apple.dt.Xcode.DeveloperSystemPolicyService.xpc/Contents/MacOS/com.apple.dt.Xcode.DeveloperSystemPolicyService
+         1733 /Applications/Xcode.app/Contents/Developer/Library/Xcode/Agents/Xcode Service.app/Contents/MacOS/Xcode Service
+        40001 /Users/me/Apps/Xcode Beta.app/Contents/MacOS/Xcode -NSDocumentRevisionsDebugMode YES
+        """
+        let running = XcodeToolchain.parseRunningXcodes(psOutput: ps)
+        expect(running.count == 2, "only Xcode GUI processes are found, not its helpers: \(running)")
+        expect(running.first?.pid == 37372 && running.first?.appPath == "/Applications/Xcode_27.1.app", "the GUI app path and pid are parsed")
+        expect(running.last?.appPath == "/Users/me/Apps/Xcode Beta.app", "an app path with a space and launch arguments is parsed")
+
+        let deviceJSON = #"""
+        {"result":{"devices":[
+        {"identifier":"BC492A4D","properties":{"hardware":{"marketingName":"iPhone Duo","udid":"BC492A4D-UDID","platform":"iOS"},
+         "software":{"osVersionNumber":{"stringValue":"27.1"}},"state":{"name":"iPhone Duo"}}},
+        {"identifier":"CORE-UUID","properties":{"hardware":{"udid":"00008130-REAL","platform":"iOS"},
+         "software":{"osVersionNumber":{"stringValue":"27.0.1"}},"state":{"name":"Test Phone"}}}]}}
+        """#
+        let parsedDevices = (try? DeviceControl.parseDeviceList(deviceJSON)) ?? []
+        expect(parsedDevices.count == 2, "devices are parsed")
+        expect(parsedDevices.first?.osVersion == "27.1", "the OS version comes from CoreDevice")
+        expect(parsedDevices.last?.osVersion == "27.0.1", "a point release is kept as reported")
+        expect(parsedDevices.last?.matches("00008130-real") == true, "a device matches its UDID, ignoring case")
+        expect(parsedDevices.last?.matches("CORE-UUID") == true, "a device matches its CoreDevice identifier")
+        expect(parsedDevices.last?.matches("Test Phone") == true, "a device matches its name")
+        expect(parsedDevices.first?.matches("Test Phone") == false, "another device's name does not match")
+
+        let windowArguments = InteractionEngine.workspaceArguments(for: "windowtab-rVkISwhVUE")
+        expect(
+            windowArguments.count == 1 && windowArguments["tabIdentifier"] as? String == "windowtab-rVkISwhVUE",
+            "an open Xcode window is addressed by tab only: \(windowArguments)"
+        )
+        let headlessArguments = InteractionEngine.workspaceArguments(for: "workspace-fNWTijhDiN")
+        expect(
+            headlessArguments["tabIdentifier"] as? String == "workspace-fNWTijhDiN"
+                && headlessArguments["workspaceIdentifier"] as? String == "workspace-fNWTijhDiN",
+            "a headless workspace id fills both slots: \(headlessArguments)"
+        )
+
+        ProcessRunner.developerDir = "/Applications/Xcode_27.1.app/Contents/Developer"
+        let spawned = try? ProcessRunner.run(executable: "/usr/bin/env", arguments: [])
+        ProcessRunner.developerDir = nil
+        expect(
+            spawned?.stdout.contains("DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer") == true,
+            "spawned tools run under the chosen Xcode"
+        )
+        let unpinned = try? ProcessRunner.run(executable: "/usr/bin/env", arguments: [], extraEnvironment: ["DEVICE_AUTOMATOR_PROBE": "1"])
+        expect(unpinned?.stdout.contains("DEVICE_AUTOMATOR_PROBE=1") == true, "extra environment still reaches the tool")
+
         var negative = Data("Content-Length: -5\r\n\r\n{}".utf8)
         expect((try? JSONRPC.extractContentLength(from: &negative)) == nil, "negative Content-Length is rejected")
 

@@ -8,6 +8,8 @@ import Foundation
 /// processes attach to that daemon instead of each opening their own Xcode session.
 final class InteractionEngine {
     private var client: XcodeMCPClient?
+    /// The Xcode `client` is bridged to. The live session exists inside that Xcode.
+    private var clientInstall: XcodeInstall?
     private(set) var sessionKey: String?
     private var workspaceID: String?
     private var currentIdentifier: String?
@@ -57,7 +59,10 @@ final class InteractionEngine {
         }
         EngineLog.write("session: reclaiming orphan '\(persisted.identifier)'")
         SessionIdentity.remember(persisted.identifier)
-        if let client = try? connected() {
+        // The orphan lives in the Xcode that started it; another Xcode's bridge cannot end it.
+        let host = XcodeToolchain.installs().first { $0.appPath == persisted.xcodePath }
+            ?? XcodeToolchain.select(forDevice: nil)
+        if let client = try? connected(using: host) {
             _ = try? client.callTool(
                 "DeviceInteractionEndSession",
                 arguments: ["interactionSessionKey": persisted.key],
@@ -203,7 +208,11 @@ final class InteractionEngine {
 
     private func ensureSession(target: AppTarget, device: String) throws {
         if hasLiveSession { return }
-        let client = try connected()
+        let install = XcodeToolchain.select(forDevice: device)
+        let client = try connected(using: install)
+        if let install {
+            EngineLog.write("session: using \(install.summary) at \(install.appPath)\(install.runningPID.map { " pid=\($0)" } ?? " (not open)") for device '\(device)'")
+        }
         workspaceID = try resolveWorkspace(client: client, target: target)
 
         var used = Set<String>()
@@ -224,6 +233,9 @@ final class InteractionEngine {
                     persist(identifier: identifier, key: key)
                     EngineLog.write("session: ready id='\(identifier)' key='\(key)'")
                     return
+                case .rejected(let text):
+                    EngineLog.write("session: device '\(device)' rejected by Xcode: \(text)")
+                    throw DeviceAutomatorError.commandFailed(Self.deviceRejectedMessage(device: device, install: install, xcodeText: text))
                 case .burned(let text):
                     lastError = text
                     bestEffortEnd(client: client, identifier: identifier)
@@ -246,6 +258,24 @@ final class InteractionEngine {
     private enum StartResult {
         case started(key: String)
         case burned(String)
+        /// Xcode will not drive this device at all. A new identifier cannot change that.
+        case rejected(String)
+    }
+
+    /// Retrying with new identifiers never fixes this, and "cooldown" would mislead.
+    private static func deviceRejectedMessage(device: String, install: XcodeInstall?, xcodeText: String) -> String {
+        let osVersion = XcodeToolchain.osVersion(ofDevice: device).map { "iOS \($0)" } ?? "an unknown iOS version"
+        let using = install?.summary ?? "the system Xcode"
+        let installed = XcodeToolchain.installs().map(\.summary).joined(separator: ", ")
+        let said = xcodeText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600)
+        return """
+        Xcode cannot drive device '\(device)' (\(osVersion)) with \(using). \
+        DeviceInteraction runs inside Xcode, so that Xcode has to support the device's iOS version (iOS 27 or later). \
+        Open an Xcode whose iOS SDK covers it (installed: \(installed.isEmpty ? "none found" : installed)), \
+        or pin one with \(XcodeToolchain.overrideVariable)=/Applications/Xcode.app and restart the MCP server. \
+        If `xcrun mcp-server status` shows a headless Xcode server left running by an older Xcode, `xcrun mcp-server stop` ends it. \
+        Xcode said: \(said)
+        """
     }
 
     /// One Xcode start per identifier. Never call a second start tool on an id
@@ -262,8 +292,7 @@ final class InteractionEngine {
             "sessionIdentifier": identifier,
         ]
         if let workspaceID {
-            startArgs["workspaceIdentifier"] = workspaceID
-            startArgs["tabIdentifier"] = workspaceID
+            startArgs.merge(Self.workspaceArguments(for: workspaceID)) { _, new in new }
         }
         if !device.isEmpty {
             startArgs["deviceIdentifier"] = device
@@ -279,6 +308,9 @@ final class InteractionEngine {
             }
         } catch {
             let text = error.localizedDescription
+            if SessionFailure.classify(text) == .deviceRejected {
+                return .rejected(text)
+            }
             // Any recognized session failure may have created state for this id;
             // only fall back to StartSession when the workspace tool itself failed.
             if SessionFailure.isRecoverableStartFailure(text) {
@@ -300,6 +332,9 @@ final class InteractionEngine {
             return interpretStart(started, identifier: identifier)
         } catch {
             let text = error.localizedDescription
+            if SessionFailure.classify(text) == .deviceRejected {
+                return .rejected(text)
+            }
             if SessionFailure.isRecoverableStartFailure(text) {
                 return .burned(text)
             }
@@ -313,6 +348,8 @@ final class InteractionEngine {
             return .started(key: key)
         }
         switch SessionFailure.classify(text) {
+        case .deviceRejected:
+            return .rejected(text)
         case .identifierInUse, .sessionNotFound, .statefulAction:
             return .burned(text)
         case .missingKey, .other:
@@ -338,7 +375,8 @@ final class InteractionEngine {
                 key: key,
                 workspaceID: workspaceID,
                 ownerPID: getpid(),
-                updatedAt: Date().timeIntervalSince1970
+                updatedAt: Date().timeIntervalSince1970,
+                xcodePath: clientInstall?.appPath
             )
         )
     }
@@ -352,27 +390,45 @@ final class InteractionEngine {
         SessionIdentity.remember(identifier)
     }
 
+    /// The client the live session runs through, whichever Xcode it is bridged to.
     private func connected() throws -> XcodeMCPClient {
         if let client, client.isConnected { return client }
-        let client = XcodeMCPClient()
-        try client.connect()
-        self.client = client
-        return client
+        return try openClient(using: clientInstall)
+    }
+
+    /// A client bridged to `install`. Switches Xcode, so call it only without a live session:
+    /// a session cannot move between Xcodes.
+    private func connected(using install: XcodeInstall?) throws -> XcodeMCPClient {
+        if let client, client.isConnected, clientInstall == install { return client }
+        return try openClient(using: install)
+    }
+
+    private func openClient(using install: XcodeInstall?) throws -> XcodeMCPClient {
+        client?.disconnect()
+        let fresh = XcodeMCPClient()
+        try fresh.connect(using: install)
+        client = fresh
+        clientInstall = install
+        return fresh
     }
 
     private func resolveWorkspace(client: XcodeMCPClient, target: AppTarget) throws -> String {
         if let path = target.projectPath {
-            if let opened = try? client.callTool(
+            let opened = try? client.callTool(
                 "XcodeOpenWorkspace",
                 arguments: ["path": path],
                 timeout: 60
-            ), !MCPResult.isUnavailable(opened),
+            )
+            Self.logStep("XcodeOpenWorkspace", opened)
+            if let opened, !MCPResult.isUnavailable(opened),
                let id = MCPResult.firstString(in: opened, keys: ["workspaceIdentifier", "tabIdentifier", "identifier"]) {
                 return id
             }
             var listed = try? client.callTool("XcodeListWorkspaces", timeout: 30)
+            Self.logStep("XcodeListWorkspaces", listed)
             if listed == nil || MCPResult.isUnavailable(listed!) {
                 listed = try? client.callTool("XcodeListWindows", timeout: 30)
+                Self.logStep("XcodeListWindows", listed)
             }
             if let listed, !MCPResult.isUnavailable(listed),
                let id = MCPResult.matchingIdentifier(in: listed, pathHint: path) {
@@ -383,17 +439,32 @@ final class InteractionEngine {
         throw DeviceAutomatorError.missingArgument("project_path")
     }
 
+    /// What Xcode answered while the workspace was being found: the first clue when a start fails.
+    private static func logStep(_ tool: String, _ result: Any?) {
+        let text = result.flatMap { try? MCPResult.flatten($0) } ?? "no result"
+        let oneLine = text.replacingOccurrences(of: "\n", with: " | ")
+        EngineLog.write("session: \(tool) -> \(oneLine.prefix(400))")
+    }
+
     private func appleArguments(target: AppTarget, device: String, extra: [String: Any]) throws -> [String: Any] {
         var arguments = extra
         if let workspaceID {
-            arguments["workspaceIdentifier"] = workspaceID
-            arguments["tabIdentifier"] = workspaceID
+            arguments.merge(Self.workspaceArguments(for: workspaceID)) { _, new in new }
         } else if let path = target.projectPath {
-            arguments["workspaceIdentifier"] = path
-            arguments["tabIdentifier"] = path
+            arguments.merge(Self.workspaceArguments(for: path)) { _, new in new }
         }
         _ = device
         return arguments
+    }
+
+    /// An open Xcode window is addressed by its tab ("windowtab-…", from XcodeListWindows) alone:
+    /// Xcode 27.1's GUI answers IDEStatefulActionError to a start that also names that tab as a
+    /// workspace. A headless workspace id or a project path goes in both slots.
+    static func workspaceArguments(for id: String) -> [String: Any] {
+        if id.hasPrefix("windowtab-") {
+            return ["tabIdentifier": id]
+        }
+        return ["workspaceIdentifier": id, "tabIdentifier": id]
     }
 
     private func buildInstallLaunch(target: AppTarget, device: String, config: Config) throws -> String {

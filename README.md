@@ -16,7 +16,7 @@ Do not invent a second session, kill processes, or verify UI from screenshots.
 ## Requirements
 
 - Apple Silicon Mac
-- Xcode 27 with an **iOS 27** simulator runtime (`observe` / `tap` / `type` / `swipe` need it; other runtimes only support `list_devices`, `boot_simulator`, `screenshot`)
+- Xcode 27 or later with an **iOS 27 or later** simulator runtime (`observe` / `tap` / `type` / `swipe` need it; older runtimes only support `list_devices`, `boot_simulator`, `screenshot`). Any iOS 27.x works, and so does a later major: Device Automator never names a version, it picks the Xcode that covers the device ([Which Xcode drives a device](#which-xcode-drives-a-device)).
 - A codesigning identity (a free personal "Apple Development" certificate is enough)
 - An MCP client that launches stdio servers
 - Xcode **Settings → Intelligence → Model Context Protocol → Allow External Agents to Use Xcode Tools**
@@ -30,10 +30,10 @@ Follow in order. Step 5 needs a human in a GUI and cannot be scripted.
 1. **Check prerequisites.**
    ```bash
    uname -m                                 # expect arm64
-   xcodebuild -version                      # expect Xcode 27.x
-   xcrun simctl list runtimes | grep -i ios # expect an iOS 27.x runtime
+   xcodebuild -version                      # expect Xcode 27.x or later
+   xcrun simctl list runtimes | grep -i ios # expect an iOS 27.x (or later) runtime
    ```
-   No iOS 27 runtime: ask the user to install one via Xcode → Settings → Platforms.
+   No iOS 27+ runtime: ask the user to install one via Xcode → Settings → Platforms. With several Xcodes installed, `xcodebuild -version` shows only the `xcode-select`ed one; that is fine, because the Xcode for a device is chosen per device.
 
 2. **Clone and build.**
    ```bash
@@ -121,7 +121,7 @@ add_target(
 set_target(name: "<ShortName>")
 ```
 
-Prefer an **iOS 27** simulator UDID. Or edit `~/Library/Application Support/DeviceAutomator/config.json` directly (see `config.example.json`; override the path with `DEVICE_AUTOMATOR_CONFIG`):
+Prefer an **iOS 27+** simulator UDID (`list_devices` shows each device's `osVersion`). Or edit `~/Library/Application Support/DeviceAutomator/config.json` directly (see `config.example.json`; override the path with `DEVICE_AUTOMATOR_CONFIG`):
 
 | `config.json` (camelCase) | `add_target` (snake_case) | Meaning |
 | --- | --- | --- |
@@ -147,7 +147,7 @@ Stop and ask a human only for:
 
 - Xcode **Allow External Agents to Use Xcode Tools** (once per Mac).
 - The first **"Allow 'DeviceAutomator' to access Xcode?"** dialog (once per daemon process).
-- Installing an **iOS 27** simulator runtime, or a codesigning identity, when those are missing.
+- Installing an **iOS 27+** simulator runtime, or a codesigning identity, when those are missing.
 
 Never:
 
@@ -243,7 +243,7 @@ The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that l
 | --- | --- |
 | `list_targets`, `get_target`, `add_target`, `remove_target` | Read/write `config.json`. Never edits the app. |
 | `set_target` | Selects the current app and **ends** the live DeviceInteraction session. |
-| `list_devices` | `devicectl list devices`. |
+| `list_devices` | `devicectl list devices`, with each device's `osVersion` and `udid`. |
 | `boot_simulator`, `shutdown_simulator` | `simctl boot` / `shutdown`. |
 | `screenshot` | CoreDevice PNG into Application Support (or an explicit path outside target trees). On a multi-display device (iPhone Duo) it captures the lit display, found with `devicectl device info displays`. |
 | `install_and_run` | Build + install + launch. **Must not** start a second DeviceInteraction session. Live session → `DeviceInteractionInstallAndRun` or CLI fallback. No session → CLI only; `observe` opens the one session later. |
@@ -265,7 +265,8 @@ The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that l
 | `applicationState: NotRun` but `hierarchyPath` is a live tree | Trust the tree. Do not `install_and_run` for that reason. |
 | Tempted to open `screenshotPath` to "see the UI" | Search the `.txt` at `hierarchyPath` instead. PNG only after that search cannot answer. |
 | `install_and_run` mentions xcodebuild fallback | Session is still the live one. Continue with `observe`. |
-| Allow dialog / no iOS 27 runtime / empty signing identities | Stop and ask the user. |
+| `Xcode cannot drive device …` | Xcode refused the device. The message names the Xcode used and the ones installed. Open an Xcode whose iOS SDK covers the device's `osVersion`, or pin one with `DEVICE_AUTOMATOR_XCODE` ([below](#which-xcode-drives-a-device)). Do not retry: new identifiers cannot help. |
+| Allow dialog / no iOS 27+ runtime / empty signing identities | Stop and ask the user. |
 | Several `DeviceAutomator` PIDs, one `--daemon` | Expected. Do not kill. |
 | Need a log | `~/Library/Application Support/DeviceAutomator/engine.log` |
 
@@ -308,13 +309,26 @@ MCP client (Claude Code, Cursor, Codex, …)
     → DeviceAutomator   (stdio proxy; one per MCP connection)
       → unix socket  ~/Library/Application Support/DeviceAutomator/engine.sock
         → DeviceAutomator --daemon   (one; setsid so it outlives MCP disconnect)
-          → xcrun mcpbridge  →  Xcode DeviceInteraction
-          → /usr/bin/xcodebuild, xcrun devicectl, xcrun simctl
+          → xcrun mcpbridge  →  Xcode DeviceInteraction   (the Xcode chosen for the device)
+          → /usr/bin/xcodebuild, xcrun devicectl, xcrun simctl   (same Xcode, via DEVELOPER_DIR)
 ```
 
 `ps` may show several `DeviceAutomator` binaries (one per MCP connection, across clients and registrations). That is expected. Exactly one should have `--daemon`. Proxies must attach; they must not start Xcode sessions.
 
 On first proxy start, the process binds the socket if needed and spawns `--daemon`. Later proxies connect to the same socket. Reconnecting starts a new proxy; the daemon and its Xcode session stay. A newer binary (`0.2.0+`) SIGTERMs a stale daemon of a different version, then starts a new one.
+
+### Which Xcode drives a device
+
+DeviceInteraction runs inside Xcode, so the Xcode that answers decides which devices can be driven. `xcode-select` and `xcrun` may point at an older Xcode than the one that ships a device's iOS (for example Xcode 27.0 selected, an iOS 27.1 simulator installed with Xcode 27.1). Device Automator therefore chooses the Xcode per device, with no version hard-coded:
+
+1. Read the device's iOS version from CoreDevice (`osVersion` in `list_devices`).
+2. Collect the Xcodes on the Mac that have an iOS simulator SDK: the open ones, the `xcode-select`ed one, `DEVELOPER_DIR`, and every `/Applications/Xcode*.app`.
+3. Keep those whose iOS SDK covers the device's major.minor (a 27.0.1 device is covered by the 27.0 SDK). Prefer an open Xcode, then the `xcode-select`ed one, then the newest SDK. If none covers it, try them all and let Xcode report the mismatch.
+4. Attach `mcpbridge` to that Xcode's own process (`MCP_XCODE_PID` is set when it is open) and run `xcodebuild`, `simctl` and `devicectl` with its `DEVELOPER_DIR`.
+
+The choice is logged in `engine.log` (`session: using Xcode_27.1.app …`). To override it for every device, set `DEVICE_AUTOMATOR_XCODE=/Applications/Xcode_27.1.app` (an `.app` or its `Contents/Developer`) in the MCP server's environment. A session lives inside one Xcode: `reset_session` before driving a device that needs a different one.
+
+The first session on a newly chosen Xcode can raise that Xcode's own **"Allow 'DeviceAutomator' to access Xcode?"** dialog. Ask the user to click **Allow**.
 
 ### Tool data flow
 
@@ -382,7 +396,7 @@ install_and_run   when the daemon HAS a live session
 | `~/Library/Application Support/DeviceAutomator/bin/DeviceAutomator` | Installed binary `run-mcp.sh` execs. |
 | `…/config.json` | Targets. Override with `DEVICE_AUTOMATOR_CONFIG`. |
 | `…/engine.sock`, `engine.pid`, `engine.lock` | Single daemon. |
-| `…/engine.log` | Daemon + session start log. |
+| `…/engine.log` | Daemon + session start log, including which Xcode each session used. |
 | `…/interaction-session.json` | Last Xcode identifier/key (reclaimed if the daemon dies). |
 | `…/identifier-cooldown.json` | Recently used identifiers (do not reuse for ~45s). |
 | `…/derived/<target>/` | `xcodebuild` derived data for cold `install_and_run`. |

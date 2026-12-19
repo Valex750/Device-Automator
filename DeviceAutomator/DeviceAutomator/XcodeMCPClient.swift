@@ -11,14 +11,22 @@ final class XcodeMCPClient {
 
     var isConnected: Bool { process?.isRunning == true }
 
-    func connect() throws {
+    /// Bridges to `install`'s Xcode: its own mcpbridge, attached to its GUI process when open.
+    /// Xcode's DeviceInteraction runs inside that process, so the Xcode chosen here decides
+    /// which devices can be driven. nil leaves everything to the system's selection.
+    func connect(using install: XcodeInstall?) throws {
         disconnect()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
         process.arguments = ["mcpbridge"]
         var environment = ProcessInfo.processInfo.environment
-        if let pid = Self.runningXcodePID() {
-            environment["MCP_XCODE_PID"] = pid
+        if let install {
+            environment["DEVELOPER_DIR"] = install.developerDir
+            if let pid = install.runningPID {
+                environment["MCP_XCODE_PID"] = String(pid)
+            } else {
+                environment.removeValue(forKey: "MCP_XCODE_PID")
+            }
         }
         process.environment = environment
 
@@ -129,14 +137,5 @@ final class XcodeMCPClient {
     private func setNonBlocking(_ fd: Int32) {
         let flags = fcntl(fd, F_GETFL)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
-    }
-
-    static func runningXcodePID() -> String? {
-        let result = try? ProcessRunner.run(
-            executable: "/usr/bin/pgrep",
-            arguments: ["-f", "/Applications/Xcode.app/Contents/MacOS/Xcode"]
-        )
-        let pid = result?.stdout.split(whereSeparator: \.isNewline).first.map(String.init)
-        return pid?.isEmpty == false ? pid : nil
     }
 }
