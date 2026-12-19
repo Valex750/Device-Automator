@@ -53,21 +53,21 @@ enum SelfTests {
         let liveJSON = """
         {"applicationState":"NotRun","hierarchyPath":"/tmp/hierarchy.txt","pid":62609}
         """
-        let rewritten = ObserveNormalization.rewrite(liveJSON)
+        let rewritten = ObserveNormalization.rewrite(liveJSON, includeScreenshot: true)
         expect(rewritten.contains("\"applicationState\" : \"Running\"") || rewritten.contains("\"applicationState\":\"Running\""), "NotRun with hierarchyPath becomes Running: \(rewritten)")
         expect(!rewritten.localizedCaseInsensitiveContains("NotRun"), "rewritten live observe must not say NotRun")
 
         let liveTree = """
         {"applicationState":"NotRun","hierarchy":"Application, pid: 62609, label: 'MyApp'"}
         """
-        let treeRewritten = ObserveNormalization.rewrite(liveTree)
+        let treeRewritten = ObserveNormalization.rewrite(liveTree, includeScreenshot: true)
         expect(!treeRewritten.localizedCaseInsensitiveContains("NotRun"), "live hierarchy text must not stay NotRun: \(treeRewritten)")
 
         let actuallyNotRun = """
         {"applicationState":"NotRun"}
         """
         expect(
-            ObserveNormalization.rewrite(actuallyNotRun).contains("NotRun"),
+            ObserveNormalization.rewrite(actuallyNotRun, includeScreenshot: true).contains("NotRun"),
             "NotRun without hierarchy evidence is kept"
         )
 
@@ -76,10 +76,48 @@ enum SelfTests {
         expect(!ObserveNormalization.hasLiveApplication(in: #"{"hierarchyPath":"","applicationState":"NotRun"}"#), "an empty hierarchyPath is not evidence")
         expect(ObserveNormalization.hasLiveApplication(in: #"{"hierarchyPath" : "/tmp/h.txt"}"#), "a hierarchyPath value is evidence")
         expect(
-            ObserveNormalization.rewrite(#"{"applicationState":"NotRun","hierarchyPath":"   "}"#).contains("NotRun"),
+            ObserveNormalization.rewrite(#"{"applicationState":"NotRun","hierarchyPath":"   "}"#, includeScreenshot: true).contains("NotRun"),
             "a whitespace-only hierarchyPath keeps NotRun"
         )
         expect(!ObserveNormalization.hasLiveApplication(in: "Application, pid: 0, label: 'None'"), "pid 0 is not live")
+
+        // Same shape and path length as a real result; slashes arrive escaped.
+        let artifacts = "/var/folders/ab/c01d23e4567_fg89hij0k1lmno2p0000gn/T/ActionArtifacts/default/DeviceInteractionSynthesize/Device Automator 0A1B2C3D-10_20_30_405"
+        let escapedArtifacts = artifacts.replacingOccurrences(of: "/", with: #"\/"#)
+        let fullResult = """
+        {"applicationState":"Running","hierarchyPath":"\(escapedArtifacts)-hierarchy.txt","logsPath":"\(escapedArtifacts)-logs.txt","screenshotPath":"\(escapedArtifacts)-screenshot.png","thumbnailScreenshotPath":"\(escapedArtifacts)-thumbnailScreenshot.png"}
+        """
+        let gestureResult = ObserveNormalization.rewrite(fullResult, includeScreenshot: false)
+        let gestureFields = (try? JSONSerialization.jsonObject(with: Data(gestureResult.utf8))) as? [String: String]
+        expect(
+            gestureFields == ["applicationState": "Running", "hierarchyPath": "\(artifacts)-hierarchy.txt"],
+            "a gesture returns only the state and hierarchyPath: \(gestureResult)"
+        )
+        expect(gestureResult.contains("\"\(artifacts)-hierarchy.txt\""), "hierarchyPath is usable as printed: \(gestureResult)")
+        expect(gestureResult.count < 300, "a gesture result stays under 300 characters: \(gestureResult.count)")
+        let observeResult = ObserveNormalization.rewrite(fullResult, includeScreenshot: true)
+        let observeFields = (try? JSONSerialization.jsonObject(with: Data(observeResult.utf8))) as? [String: String]
+        expect(
+            observeFields == [
+                "applicationState": "Running",
+                "hierarchyPath": "\(artifacts)-hierarchy.txt",
+                "screenshotPath": "\(artifacts)-screenshot.png",
+            ],
+            "observe also keeps screenshotPath: \(observeResult)"
+        )
+
+        // The same result as a JSON string inside another object.
+        if let wrapped = try? JSONSerialization.data(withJSONObject: ["type": "result", "data": fullResult]) {
+            for includeScreenshot in [false, true] {
+                let outer = ObserveNormalization.rewrite(String(decoding: wrapped, as: UTF8.self), includeScreenshot: includeScreenshot)
+                let outerFields = (try? JSONSerialization.jsonObject(with: Data(outer.utf8))) as? [String: String]
+                let innerFields = (try? JSONSerialization.jsonObject(with: Data((outerFields?["data"] ?? "").utf8))) as? [String: String]
+                expect(innerFields == (includeScreenshot ? observeFields : gestureFields), "a nested result is slimmed too: \(outer)")
+                expect(outer.contains("\(artifacts)-hierarchy.txt"), "a nested hierarchyPath is usable as printed: \(outer)")
+            }
+        } else {
+            expect(false, "could not build the nested fixture")
+        }
 
         let twoWindows = """
         * tabIdentifier: windowtab1, workspacePath: /Users/me/Other/Other.xcodeproj

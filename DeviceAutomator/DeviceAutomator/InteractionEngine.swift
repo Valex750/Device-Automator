@@ -161,10 +161,11 @@ final class InteractionEngine {
         return try buildInstallLaunch(target: target, device: device, config: config)
     }
 
-    func synthesize(target: AppTarget, device: String, command: String) throws -> String {
+    /// `includeScreenshot` is explicit because `shake` also sends an empty command.
+    func synthesize(target: AppTarget, device: String, command: String, includeScreenshot: Bool) throws -> String {
         try ensureSession(target: target, device: device)
         do {
-            return try ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command))
+            return ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command), includeScreenshot: includeScreenshot)
         } catch {
             let text = error.localizedDescription
             let kind = SessionFailure.classify(text)
@@ -174,11 +175,11 @@ final class InteractionEngine {
             dropSession(after: kind)
             guard recovery == .observeOnly else {
                 try ensureSession(target: target, device: device)
-                return ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command))
+                return ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command), includeScreenshot: includeScreenshot)
             }
             do {
                 try ensureSession(target: target, device: device)
-                let screen = ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: ""))
+                let screen = ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: ""), includeScreenshot: includeScreenshot)
                 return "\(SessionFailure.mayHaveLandedNote)\n\(screen)"
             } catch let observeError {
                 throw DeviceAutomatorError.commandFailed(

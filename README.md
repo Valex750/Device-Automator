@@ -155,7 +155,7 @@ Never:
 - Call `mcp_auth` (or your client's reconnect) to "fix" a session. Use `reset_session`, then `observe`.
 - Start a second DeviceInteraction session (do not call Xcode `DeviceInteractionStart*` yourself).
 - Treat `applicationState: NotRun` as "need `install_and_run`" when `hierarchyPath` exists.
-- Open `screenshotPath` / `thumbnailScreenshotPath`, or call `screenshot`, because `observe` returned those paths, to see "if the screen loaded," or to pick a tap target.
+- Open `screenshotPath`, or call `screenshot`, because `observe` returned that path, to see "if the screen loaded," or to pick a tap target.
 - Modify Device Automator source while driving another app.
 
 If MCP returns **Not connected**, reconnecting the stdio proxy (`mcp_auth` in clients that have it) is correct: it only re-attaches to the existing daemon. If a tool returns identifier-in-use, session-not-found, or no session key, call `reset_session` then `observe`. Do not wait 20 seconds and do not kill anything.
@@ -164,20 +164,19 @@ Cap UI fix/re-verify at **5** attempts. Same symptom twice with no new evidence:
 
 ## Observe result
 
-`observe` and gesture tools return JSON text with at least:
+`observe` and gesture tools return JSON text with these fields. Xcode's `logsPath` and `thumbnailScreenshotPath` are left out.
 
 | Field | Use |
 | --- | --- |
 | `hierarchyPath` | **Only source of truth.** A `.txt` accessibility dump. Search/read this file. Quote lines. Tap its `hitPoint`s. |
 | `applicationState` | `Running` when a live tree was captured. Do not reinstall because of `NotRun` if `hierarchyPath` is set. |
-| `screenshotPath` / `thumbnailScreenshotPath` | **Do not open.** Returned for Xcode; not part of the default loop. PNG fallback only after the text procedure below has failed. |
-| `logsPath` | Optional device logs. |
+| `screenshotPath` | `observe` only; gestures do not return it. **Do not open**: it is not part of the default loop. PNG fallback only after the text procedure below has failed. |
 
 ## Text-first procedure
 
 Mandatory. After **every** `observe` / `tap` / `type` / `swipe` / `double_tap` / `shake`:
 
-1. Take `hierarchyPath` from the tool JSON. It ends in `-hierarchy.txt`.
+1. Take `hierarchyPath` from the tool JSON. It ends in `-hierarchy.txt`, or `-hierarchy-taps.txt` when a `hitPoint` was corrected or marked. Use it exactly as printed.
 2. Grep that file (or read it if short). Do **not** open any `.png` in the same step, even if `screenshotPath` is in the same JSON.
 3. Search for the control with `label:` / `identifier:` / `Button` / `Selected` / `Disabled`.
 4. Quote the matching line(s). If you will tap, use that line's `hitPoint: {x, y}` as `tap` `x`/`y` — integers are fine (`364.0` → `364`).
@@ -191,7 +190,6 @@ Mandatory. After **every** `observe` / `tap` / `type` / `swipe` / `double_tap` /
 {
   "hierarchyPath": "/var/folders/…/Device Automator FA002CBC-20_05_31_006-hierarchy.txt",
   "screenshotPath": "/var/folders/…/Device Automator FA002CBC-20_05_31_006-screenshot.png",
-  "thumbnailScreenshotPath": "/var/folders/…/Device Automator FA002CBC-20_05_31_006-thumbnailScreenshot.png",
   "applicationState": "Running"
 }
 ```
@@ -204,9 +202,9 @@ StaticText, … label: 'Home', hitPoint: {201.0, 84.0}
 Button, {{346.0, 66.0}, {36.0, 36.0}}, identifier: 'ellipsis.circle', label: 'More', hitPoint: {364.0, 84.0}
 ```
 
-Then `tap` `x: 364` `y: 84`. Report those three lines. **Do not** open either PNG.
+Then `tap` `x: 364` `y: 84`. Report those three lines. **Do not** open the PNG.
 
-Wrong: opening `screenshotPath` "to see the UI," then guessing a tap. `observe` always attaches PNGs; that is not permission to open them.
+Wrong: opening `screenshotPath` "to see the UI," then guessing a tap. `observe` always returns its path; that is not permission to open it.
 
 ### A tap that changed nothing: tap the child's hitPoint
 
@@ -231,7 +229,7 @@ Text has **failed** only when you already searched the `.txt` and still cannot a
 - the question is color, spacing, overlap, or clipping — nothing in the dump encodes it, or
 - the user asked about a visual-only regression.
 
-Then you may open `screenshotPath`. In the same message, state: the search pattern, that it missed, and why pixels are required. Taps still use `hitPoint`s from the tree if any node exists. If the PNG and the tree disagree, **the tree wins** — report the tree lines, not the image.
+Then you may open `screenshotPath`. After a gesture, call `observe` first to get one. In the same message, state: the search pattern, that it missed, and why pixels are required. Taps still use `hitPoint`s from the tree if any node exists. If the PNG and the tree disagree, **the tree wins** — report the tree lines, not the image.
 
 "Layout," "see if it loaded," and "confirm the screen" are **not** failures of the text. A `NavigationBar` identifier, `StaticText` label, or `Application, pid:` line already answers those.
 
@@ -289,7 +287,7 @@ Before considering a UI-visible change done, prove it in the iOS Simulator from 
 2. `observe`. Grep/read **only** the `.txt` at `hierarchyPath` for `label:` / `identifier:` / `Selected` / `Disabled`. Quote the matching lines in your report.
 3. `tap` using that line's `hitPoint: {x, y}` (`364.0` → `364`). Coordinates never come from pixels.
 4. After every gesture, search the new `hierarchyPath` before doing anything else. "Did the screen load?" is answered by `Application, pid:` / `NavigationBar` / `StaticText` lines.
-5. Do not open `screenshotPath` / `thumbnailScreenshotPath` or call `screenshot` unless the `.txt` search cannot answer (no label/identifier, or color/overlap/clipping with no tree field). Say which pattern missed. The tree wins over the image.
+5. Do not open `screenshotPath` or call `screenshot` unless the `.txt` search cannot answer (no label/identifier, or color/overlap/clipping with no tree field). Say which pattern missed. The tree wins over the image.
 6. On failure: fix the app, `install_and_run`, repeat from step 2. Cap at 5 attempts; same symptom twice with no new evidence: stop and report the lines.
 7. Leave the session open across rebuilds. Wedged: `reset_session`, then `observe`. Never kill DeviceAutomator. Never modify Device Automator.
 8. `applicationState: NotRun` with a live `hierarchyPath` is not a reason to reinstall. A first-use Xcode "Allow" dialog needs a human: stop and ask.

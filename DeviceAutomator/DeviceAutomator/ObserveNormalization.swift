@@ -2,25 +2,27 @@ import Foundation
 
 /// Xcode often reports `applicationState: NotRun` even when the hierarchy dump
 /// is a live app tree. Agents then call `install_and_run` and poison the session.
+/// Also drops the artifact paths agents do not need, which are most of the result.
 enum ObserveNormalization {
-    static func rewrite(_ text: String) -> String {
+    /// `includeScreenshot` is true for `observe` only: a gesture result leaves out `screenshotPath`.
+    static func rewrite(_ text: String, includeScreenshot: Bool) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if looksLikeJSONObject(trimmed),
            let data = trimmed.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) {
-            let rewritten = rewriteValue(json)
-            if JSONSerialization.isValidJSONObject(rewritten),
-               let out = try? JSONSerialization.data(withJSONObject: rewritten, options: [.prettyPrinted, .sortedKeys]),
-               let string = String(data: out, encoding: .utf8) {
+            if let string = serialize(rewriteValue(json, includeScreenshot: includeScreenshot)) {
                 return string
             }
         }
         return rewriteRawText(text)
     }
 
-    static func rewriteValue(_ value: Any) -> Any {
+    private static func rewriteValue(_ value: Any, includeScreenshot: Bool) -> Any {
         if var dict = value as? [String: Any] {
-            dict = dict.mapValues { rewriteValue($0) }
+            dict["logsPath"] = nil
+            dict["thumbnailScreenshotPath"] = nil
+            if !includeScreenshot { dict["screenshotPath"] = nil }
+            dict = dict.mapValues { rewriteValue($0, includeScreenshot: includeScreenshot) }
             if let path = dict["hierarchyPath"] as? String,
                !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 dict["hierarchyPath"] = TapTargets.adjustFile(atPath: path)
@@ -31,21 +33,28 @@ enum ObserveNormalization {
             return dict
         }
         if let array = value as? [Any] {
-            return array.map { rewriteValue($0) }
+            return array.map { rewriteValue($0, includeScreenshot: includeScreenshot) }
         }
         if let text = value as? String, looksLikeJSONObject(text) {
             if let data = text.data(using: .utf8),
                let json = try? JSONSerialization.jsonObject(with: data) {
-                let rewritten = rewriteValue(json)
-                if JSONSerialization.isValidJSONObject(rewritten),
-                   let out = try? JSONSerialization.data(withJSONObject: rewritten, options: [.prettyPrinted, .sortedKeys]),
-                   let string = String(data: out, encoding: .utf8) {
+                if let string = serialize(rewriteValue(json, includeScreenshot: includeScreenshot)) {
                     return string
                 }
             }
             return rewriteRawText(text)
         }
         return value
+    }
+
+    /// Slashes stay unescaped so `hierarchyPath` can be copied straight into a search.
+    private static func serialize(_ value: Any) -> String? {
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(
+                withJSONObject: value,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+              ) else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     static func hasLiveApplication(in text: String) -> Bool {

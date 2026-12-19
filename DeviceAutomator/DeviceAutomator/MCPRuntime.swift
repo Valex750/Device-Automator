@@ -27,7 +27,7 @@ final class ServerState {
 
 /// Minimal MCP server (JSON-RPC, Content-Length framing, NDJSON fallback).
 enum MCPRuntime {
-    static let version = "0.2.16"
+    static let version = "0.2.17"
 
     static func serve(from input: FileHandle, to output: FileHandle, state: ServerState) throws {
         var buffer = Data()
@@ -326,7 +326,7 @@ enum MCPRuntime {
             let device = try resolveDevice(arguments, config: config)
             return try toolResult(engine.installAndRun(target: target, device: device, config: config))
         case "observe":
-            return try synthesize("", arguments: arguments, config: config, engine: engine)
+            return try synthesize("", arguments: arguments, config: config, engine: engine, includeScreenshot: true)
         case "tap":
             let x = try requireDouble(arguments, "x")
             let y = try requireDouble(arguments, "y")
@@ -406,11 +406,12 @@ enum MCPRuntime {
         _ command: String,
         arguments: [String: Any],
         config: Config,
-        engine: InteractionEngine
+        engine: InteractionEngine,
+        includeScreenshot: Bool = false
     ) throws -> [String: Any] {
         let target = try config.resolvedCurrent()
         let device = try resolveDevice(arguments, config: config)
-        return try toolResult(engine.synthesize(target: target, device: device, command: command))
+        return try toolResult(engine.synthesize(target: target, device: device, command: command, includeScreenshot: includeScreenshot))
     }
 
     /// The device selector for this call. Also points every tool this call spawns (simctl,
