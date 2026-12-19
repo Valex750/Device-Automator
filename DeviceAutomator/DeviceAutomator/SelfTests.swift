@@ -572,6 +572,26 @@ enum SelfTests {
             "Text 'Line one Line two' @100,190",
             "Button 'After' [Disabled] @100,230",
         ], "apostrophes, commas and line breaks in labels")
+        same(screen("""
+              SearchField, {{0.0, 60.0}, {300.0, 40.0}}, label: 'Find', placeholderValue: 'Find', Keyboard Focused, hitPoint: {150.0, 80.0}
+              TextField, {{0.0, 160.0}, {300.0, 40.0}}, placeholderValue: 'Name', value: Ann, Lee, Keyboard Focused, hitPoint: {150.0, 180.0}
+              Button, {{0.0, 260.0}, {300.0, 40.0}}, label: 'Odd', Some New Flag, hitPoint: {150.0, 280.0}
+              StaticText, {{0.0, 360.0}, {300.0, 40.0}}, label: ' ', hitPoint: {150.0, 380.0}
+            """), [
+            "SearchField 'Find' [Focused] @150,80",
+            "TextField placeholder 'Name' =Ann, Lee [Focused] @150,180",
+            "Button 'Odd' [Some New Flag] @150,280",
+        ], "focused fields, an unknown flag and a blank label")
+        let wrapped = screen("""
+              NavigationBar, {{0.0, 50.0}, {400.0, 50.0}}, identifier: 'List', hitPoint: {200.0, 75.0}
+              ScrollView, {{0.0, 0.0}, {400.0, 800.0}}, hitPoint: {200.0, 400.0}
+               Button, {{0.0, 60.0}, {400.0, 30.0}}, label: 'Under the bar', hitPoint: {200.0, 75.0}
+                Other, {{0.0, 60.0}, {400.0, 30.0}}, label: 'Under the bar', hitPoint: {200.0, 75.0}
+               Button, {{0.0, 200.0}, {400.0, 30.0}}, label: 'Kind: A', hitPoint: {200.0, 215.0}
+                Other, {{0.0, 200.0}, {400.0, 30.0}}, label: 'Kind: A', hitPoint: {200.0, 215.0}
+            """)
+        same(wrapped, ["Nav #List @200,75", "Button 'Kind: A' @200,215"], "an Other that repeats its button")
+        expect(wrapped.hiddenCount == 1, "a wrapper does not bring a hidden button back")
         let broken = dump("  StaticText, {{0.0, 0.0}, {9.0, 9.0}}, label: 'a\n\nb', hitPoint: {1.0, 2.0}\n")
         expect(TapTargets.adjust(broken) == broken, "a label with line breaks leaves the dump unchanged")
 
@@ -656,6 +676,9 @@ enum SelfTests {
         same(home, ["Icon 'Maps' @50,130"], "the Home Screen without its status bar")
         expect(text(home).hasPrefix("Screen: SpringBoard\nThe app is not in front: SpringBoard is"), "SpringBoard is called out: \(text(home))")
         expect(text(screen("", app: "com.example.other")).contains("\nThe app is not in front: com.example.other is."), "another app is called out")
+
+        let opening = screen("  Other, {{0.0, 0.0}, {400.0, 800.0}}, identifier: 'card:com.example.demo:x', label: 'Demo', hitPoint: {200.0, 400.0}", app: "com.apple.springboard")
+        expect(opening.needsSecondSample(after: home) && !home.needsSecondSample(after: opening), "an app that is still opening is sampled again")
 
         let blank = screen("  Other, {{0.0, 0.0}, {400.0, 800.0}}, hitPoint: {200.0, 400.0}")
         expect(text(blank).contains("nothing labelled on screen") && blank.needsSecondSample(after: nil), "a tree without content is not silent")

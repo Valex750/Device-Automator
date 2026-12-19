@@ -10,6 +10,8 @@ struct ScreenSummary: Equatable {
     /// Elements under a bar or off the window. They need scrolling, so only their number is shown.
     var hiddenCount = 0
     var hasSpinner = false
+    /// SpringBoard shows an app as a card while it opens or closes, and in the app switcher.
+    var showsAppCard = false
     /// Bundle id of the app the dump belongs to.
     var frontApp: String?
     /// False when the text holds no element at all, so it is probably not a dump.
@@ -38,6 +40,7 @@ struct ScreenSummary: Equatable {
         let parents = HierarchyNode.parentIndices(nodes)
         frontApp = dump.range(of: #"Application bundle identifier: \S+"#, options: .regularExpression)
             .map { String(dump[$0].split(separator: " ").last ?? "") }
+        showsAppCard = frontApp == Self.springBoard && nodes.contains { $0.identifier?.hasPrefix("card:") == true }
         hasElements = nodes.contains { $0.type != "Application" }
         name = Self.screenName(nodes, parents: parents)
 
@@ -57,9 +60,11 @@ struct ScreenSummary: Equatable {
             let enclosing = ancestors(of: index)
             guard Self.isUseful(node), !enclosing.contains(where: { nodes[$0].type == "StatusBar" }) else { continue }
             let isHidden = node.hiddenBy != nil
-            // A visible child of a row whose center is hidden can still be tapped.
+            // A visible child of a row whose center is hidden can still be tapped. `Other` is never
+            // marked as hidden, but it only repeats an element at the same point.
             let repeatsAncestor = enclosing.contains { i in
-                listed.contains(i) && (nodes[i].hiddenBy == nil || isHidden) && Self.isRepeat(node, of: nodes[i])
+                listed.contains(i) && (nodes[i].hiddenBy == nil || isHidden || node.type == "Other")
+                    && Self.isRepeat(node, of: nodes[i])
             }
             if repeatsAncestor { continue }
             if node.type == "Other", Self.hasDescendantSayingTheSame(index, in: nodes) { continue }
@@ -76,7 +81,7 @@ struct ScreenSummary: Equatable {
 
     /// Whether the tree after a gesture is probably too early to act on.
     func needsSecondSample(after previous: ScreenSummary?) -> Bool {
-        self == previous || hasSpinner || lines.isEmpty
+        self == previous || hasSpinner || showsAppCard || lines.isEmpty
     }
 
     /// The whole tool result. `previous` is the last screen of the same session.
@@ -134,7 +139,7 @@ struct ScreenSummary: Equatable {
     // MARK: - Rules
 
     private static func isUseful(_ node: HierarchyNode) -> Bool {
-        let hasLabel = !(node.label ?? "").isEmpty
+        let hasLabel = node.label?.contains { !$0.isWhitespace } ?? false
         switch node.type {
         case "Application", "Window", "StatusBar", "Toolbar", "ScrollView", "Table", "CollectionView", "WebView":
             return false
@@ -168,8 +173,8 @@ struct ScreenSummary: Equatable {
         if node.type == "StaticText" || node.type == "Image" {
             return isSaid(node.value)
         }
-        return node.type == ancestor.type && node.value == ancestor.value
-            && node.hitPoint.map(coordinates) == ancestor.hitPoint.map(coordinates)
+        let isSameKind = node.type == "Other" || (node.type == ancestor.type && node.value == ancestor.value)
+        return isSameKind && isSaid(node.value) && node.hitPoint.map(coordinates) == ancestor.hitPoint.map(coordinates)
     }
 
     private static func hasDescendantSayingTheSame(_ index: Int, in nodes: [HierarchyNode]) -> Bool {
@@ -224,7 +229,7 @@ struct ScreenSummary: Equatable {
            toggles.contains(node.type) || !contains(label, value) {
             text += " =\(clean(value))"
         }
-        for flag in node.flags { text += " [\(flag)]" }
+        for flag in node.flags { text += " [\(flag == "Keyboard Focused" ? "Focused" : flag)]" }
         // There is nothing to tap on a tab bar itself, only on its buttons.
         if let point = node.hitPoint, node.type != "TabBar" { text += " @\(coordinates(point))" }
         return text

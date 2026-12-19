@@ -185,13 +185,13 @@ Button 'Save' [Disabled] @201,532
 | `applicationState` | `Running` when a live tree was captured. Do not reinstall because of `NotRun` if `hierarchyPath` is set. |
 | `hierarchyPath` | The full `.txt` accessibility dump. Search it for anything the lines below leave out. |
 | `screenshotPath` | `observe` only; gestures do not return it. **Do not open**: PNG fallback only after the text procedure below has failed. |
-| Element lines | Type, `'label'`, `#identifier`, `placeholder '…'`, `=value`, `[Selected]` / `[Disabled]`, `@x,y`. Each part is left out when there is nothing to say. |
+| Element lines | Type, `'label'`, `#identifier`, `placeholder '…'`, `=value`, `[Selected]` / `[Disabled]` / `[Focused]` (has the keyboard), `@x,y`. Each part is left out when there is nothing to say. |
 | `(N hidden …)` | Labelled elements under a bar or off the window. Scroll to reach them. |
 | `(N more lines omitted …)` | The screen did not fit. `Other` elements go first, then images, then text, and controls last. |
 
 `Text` is `StaticText`, `Nav` is `NavigationBar`, `Spinner` is `ActivityIndicator` and `Progress` is `ProgressIndicator`. `@x,y` is the dump's `hitPoint`, after Device Automator moved it off dead space. Left out: unlabelled containers and images, the status bar, scroll bars, and text or images that repeat the label or value of the control around them. Labels over 300 characters are cut.
 
-After a gesture that changed nothing, or that left a spinner or an empty screen, Device Automator samples the screen once more, about 2 seconds later, before it answers. `observe` never waits. Xcode's `logsPath` and `thumbnailScreenshotPath` are left out. If the dump cannot be read, the result is Xcode's JSON with the same field names.
+After a gesture that changed nothing, or that left a spinner, an empty screen or an app still opening, Device Automator samples the screen once more, about 2 seconds later, before it answers. `observe` never waits. Xcode's `logsPath` and `thumbnailScreenshotPath` are left out. If the dump cannot be read, the result is Xcode's JSON with the same field names.
 
 ## Text-first procedure
 
@@ -394,7 +394,7 @@ observe / tap / double_tap / swipe / type / press_button / shake / set_orientati
        timeout / connection closed mid-call: new session, observe only, say it may have landed
   → rewrite applicationState NotRun → Running when a hierarchy was captured
   → correct hitPoints, summarize the dump as screen text, compare with the session's last screen
-       gesture with no change, a spinner or an empty screen: sample once more
+       gesture with no change, a spinner, an empty screen or an app still opening: sample once more
   → artifacts under /var/folders/…/T/ActionArtifacts/default/
        filenames use the session id, e.g. Device Automator FA002CBC-…-hierarchy.txt
        the folder name `default` is Xcode's dump slot, not the session id

@@ -27,7 +27,7 @@ final class ServerState {
 
 /// Minimal MCP server (JSON-RPC, Content-Length framing, NDJSON fallback).
 enum MCPRuntime {
-    static let version = "0.2.19"
+    static let version = "0.2.20"
 
     static func serve(from input: FileHandle, to output: FileHandle, state: ServerState) throws {
         var buffer = Data()
@@ -173,7 +173,7 @@ enum MCPRuntime {
         ),
         tool(
             "observe",
-            "The current screen, one line per element: Type 'label' #identifier =value [Selected] [Disabled] @x,y. Tap the @x,y. Text is StaticText, Nav is NavigationBar, Spinner is ActivityIndicator, Progress is ProgressIndicator. Text already in its control's label is not repeated. The first line names the screen and says (was: ...), (changed) or (no change) since the last result. '(N hidden ...)' counts elements under a bar or offscreen: scroll to reach them. hierarchyPath is the full tree (.txt): Grep it only for something missing here, such as unlabelled images, hidden rows (marked hiddenBy) or omitted lines, and tap its hitPoint. Do not Read screenshotPath unless that grep cannot answer (color, overlap, missing label). Reuses the live DeviceInteraction session, or starts a new one.",
+            "The current screen, one line per element: Type 'label' #identifier =value [Selected] [Disabled] [Focused] @x,y. Tap the @x,y. Text is StaticText, Nav is NavigationBar, Spinner is ActivityIndicator, Progress is ProgressIndicator. Text already in its control's label is not repeated. The first line names the screen and says (was: ...), (changed) or (no change) since the last result. '(N hidden ...)' counts elements under a bar or offscreen: scroll to reach them. hierarchyPath is the full tree (.txt): Grep it only for something missing here, such as unlabelled images, hidden rows (marked hiddenBy) or omitted lines, and tap its hitPoint. Do not Read screenshotPath unless that grep cannot answer (color, overlap, missing label). Reuses the live DeviceInteraction session, or starts a new one.",
             properties: ["device": stringProperty("Override device selector")]
         ),
         tool(

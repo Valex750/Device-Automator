@@ -179,9 +179,9 @@ struct HierarchyNode {
 
         guard let tail = Self.match(Self.tailPattern, in: rest) else { return }
         value = tail[1]
-        flags = (tail[2] ?? "").components(separatedBy: ", ").filter { !$0.isEmpty }
-        if let x = tail[3].flatMap(Double.init), let y = tail[4].flatMap(Double.init) { hitPoint = CGPoint(x: x, y: y) }
-        hiddenBy = tail[5]
+        flags = (tail[2] ?? tail[3] ?? "").components(separatedBy: ", ").filter { !$0.isEmpty }
+        if let x = tail[4].flatMap(Double.init), let y = tail[5].flatMap(Double.init) { hitPoint = CGPoint(x: x, y: y) }
+        hiddenBy = tail[6]
     }
 
     /// Splits a dump into its header lines and one string per element. A label can contain line
@@ -214,20 +214,23 @@ struct HierarchyNode {
     }
 
     private static let number = #"(-?[\d.]+)"#
-    private static let flagNames = "Selected|Disabled|Focused"
+    /// A value is unquoted and can contain commas, so only these names end it.
+    private static let flagNames = "Selected|Disabled|Keyboard Focused|Focused"
+    /// Without a value there is nothing to confuse a flag with, so an unknown one is accepted too.
+    private static let anyFlag = #"[A-Z][\w ]*"#
     private static let startPattern = regex(#"^( *)([A-Z]\w*), (?:\{\{\#(number), \#(number)\}, \{\#(number), \#(number)\}\}|pid: \d+)"#)
     private static let identifierPattern = quotedPattern("identifier")
     private static let titlePattern = quotedPattern("title")
     private static let labelPattern = quotedPattern("label")
     private static let placeholderPattern = quotedPattern("placeholderValue")
     private static let tailPattern = regex(
-        #"^(?:, value: (.*?))?((?:, (?:\#(flagNames)))*)(?:, hitPoint: \{\#(number), \#(number)\}(?:, boxCenter: \{[^}]*\})?(?:, hiddenBy: (\w+))?)?\s*$"#
+        #"^(?:, value: (.*?)((?:, (?:\#(flagNames)))*)|((?:, \#(anyFlag))*))(?:, hitPoint: \{\#(number), \#(number)\}(?:, boxCenter: \{[^}]*\})?(?:, hiddenBy: (\w+))?)?\s*$"#
     )
 
     /// Dumps do not escape apostrophes, so a quote only ends the field when another field, a flag or
     /// the end of the element follows.
     private static func quotedPattern(_ key: String) -> NSRegularExpression {
-        regex(#"^, \#(key): '(.*?)'(?=, (?:title|label|placeholderValue|value|hitPoint): |, (?:\#(flagNames))(?:,|\s*$)|\s*$)"#)
+        regex(#"^, \#(key): '(.*?)'(?=, (?:title|label|placeholderValue|value|hitPoint): |, \#(anyFlag)(?:,|\s*$)|\s*$)"#)
     }
 
     /// `$` is the end of the element, not of a line inside a label.
