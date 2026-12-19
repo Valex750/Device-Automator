@@ -15,6 +15,8 @@ final class InteractionEngine {
     private var currentIdentifier: String?
     /// The device the live session was started for, as the caller named it.
     private var sessionDevice: String?
+    /// What the session last showed, to tell the agent what changed.
+    private var lastScreen: ScreenSummary?
 
     var hasLiveSession: Bool {
         Self.isLive(
@@ -55,6 +57,7 @@ final class InteractionEngine {
         currentIdentifier = nil
         workspaceID = nil
         sessionDevice = nil
+        lastScreen = nil
         PersistedSessionStore.clear()
         if disconnectClient {
             discardClient()
@@ -161,11 +164,11 @@ final class InteractionEngine {
         return try buildInstallLaunch(target: target, device: device, config: config)
     }
 
-    /// `includeScreenshot` is explicit because `shake` also sends an empty command.
-    func synthesize(target: AppTarget, device: String, command: String, includeScreenshot: Bool) throws -> String {
+    /// `isObserve` is explicit because `shake` also sends an empty command.
+    func synthesize(target: AppTarget, device: String, command: String, isObserve: Bool) throws -> String {
         try ensureSession(target: target, device: device)
         do {
-            return ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command), includeScreenshot: includeScreenshot)
+            return try readScreen(target: target, device: device, command: command, isObserve: isObserve)
         } catch {
             let text = error.localizedDescription
             let kind = SessionFailure.classify(text)
@@ -175,11 +178,11 @@ final class InteractionEngine {
             dropSession(after: kind)
             guard recovery == .observeOnly else {
                 try ensureSession(target: target, device: device)
-                return ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: command), includeScreenshot: includeScreenshot)
+                return try readScreen(target: target, device: device, command: command, isObserve: isObserve)
             }
             do {
                 try ensureSession(target: target, device: device)
-                let screen = ObserveNormalization.rewrite(try sendSynthesize(target: target, device: device, command: ""), includeScreenshot: includeScreenshot)
+                let screen = try readScreen(target: target, device: device, command: "", isObserve: isObserve)
                 return "\(SessionFailure.mayHaveLandedNote)\n\(screen)"
             } catch let observeError {
                 throw DeviceAutomatorError.commandFailed(
@@ -187,6 +190,31 @@ final class InteractionEngine {
                 )
             }
         }
+    }
+
+    /// Sends `command` and describes the screen after it. The tree that comes back with a gesture can
+    /// be older than its effect, so a gesture that seems to have done nothing, or that left a spinner
+    /// or an empty screen, is sampled once more.
+    private func readScreen(target: AppTarget, device: String, command: String, isObserve: Bool) throws -> String {
+        func sample(_ command: String) throws -> ScreenReading {
+            let raw = try sendSynthesize(target: target, device: device, command: command)
+            return ScreenReading(result: ObserveNormalization.rewrite(raw, includeScreenshot: isObserve))
+        }
+        var reading = try sample(command)
+        if !isObserve, let screen = reading.screen, screen.needsSecondSample(after: lastScreen) {
+            Thread.sleep(forTimeInterval: 1.2)
+            do {
+                let second = try sample("")
+                if second.screen != nil { reading = second }
+            } catch {
+                // The gesture was confirmed, so its own tree is still a valid answer.
+                EngineLog.write("session: second sample failed: \(error.localizedDescription)")
+            }
+        }
+        guard let screen = reading.screen else { return reading.result }
+        let previous = lastScreen
+        lastScreen = screen
+        return screen.text(fields: reading.fields, previous: previous, targetBundleID: target.bundleId)
     }
 
     /// Simulator only. Posts the Darwin notification the old Simulator "Shake"

@@ -27,7 +27,7 @@ final class ServerState {
 
 /// Minimal MCP server (JSON-RPC, Content-Length framing, NDJSON fallback).
 enum MCPRuntime {
-    static let version = "0.2.18"
+    static let version = "0.2.19"
 
     static func serve(from input: FileHandle, to output: FileHandle, state: ServerState) throws {
         var buffer = Data()
@@ -95,7 +95,7 @@ enum MCPRuntime {
                     "protocolVersion": requested,
                     "capabilities": ["tools": ["listChanged": true]],
                     "serverInfo": ["name": "DeviceAutomator", "version": version],
-                    "instructions": "Drive a configured iOS app like a person. After observe, Grep the .txt at hierarchyPath and tap its hitPoints. Do not Read screenshotPath unless that grep cannot answer. Reuse one DeviceInteraction session across rebuilds; do not kill DeviceAutomator or call end_session between observe/tap cycles. If a session is wedged, call reset_session. Never modify the target app source. Prefer iOS shortcuts over repeated scrolling or tapping (search field, status-bar scroll-to-top, edge-swipe back, tab re-tap, clear-text button); tap, swipe, and type list them. A tree returned right after a transition (rotation, sheet or menu dismissal, navigation) can be partial or empty: observe again before concluding.",
+                    "instructions": "Drive a configured iOS app like a person. observe and every gesture return the screen inline: read it first and tap its @x,y. Grep the .txt at hierarchyPath only for what the inline screen is missing, and Read screenshotPath only when that grep cannot answer. Reuse one DeviceInteraction session across rebuilds; do not kill DeviceAutomator or call end_session between observe/tap cycles. If a session is wedged, call reset_session. Never modify the target app source. Prefer iOS shortcuts over repeated scrolling or tapping (search field, status-bar scroll-to-top, edge-swipe back, tab re-tap, clear-text button); tap, swipe, and type list them. A gesture already returns the screen it led to, so do not call observe after it unless that screen looks partial or is still loading.",
                 ]
             case "ping":
                 result = [:]
@@ -173,12 +173,12 @@ enum MCPRuntime {
         ),
         tool(
             "observe",
-            "Accessibility hierarchy (.txt). Grep/Read hierarchyPath only; tap its hitPoints. A Button/Cell/Link/Switch whose box center is dead space (e.g. a .menu Picker or Toggle row) already has hitPoint moved onto a visible child; boxCenter is the original. hiddenBy: NavigationBar/TabBar/offscreen marks a hitPoint scrolled under a bar or off the window, on the element and its children: scroll it into view before tapping. hierarchyPath ends in -hierarchy-taps.txt only when something was rewritten or marked; a plain -hierarchy.txt means nothing needed changing. Do not Read screenshotPath unless that grep cannot answer (missing label, or color/overlap with no tree field). Reuses the live DeviceInteraction session, or starts a new identifier after end_session. applicationState is Running when a live tree was captured.",
+            "The current screen, one line per element: Type 'label' #identifier =value [Selected] [Disabled] @x,y. Tap the @x,y. Text is StaticText, Nav is NavigationBar, Spinner is ActivityIndicator, Progress is ProgressIndicator. Text already in its control's label is not repeated. The first line names the screen and says (was: ...), (changed) or (no change) since the last result. '(N hidden ...)' counts elements under a bar or offscreen: scroll to reach them. hierarchyPath is the full tree (.txt): Grep it only for something missing here, such as unlabelled images, hidden rows (marked hiddenBy) or omitted lines, and tap its hitPoint. Do not Read screenshotPath unless that grep cannot answer (color, overlap, missing label). Reuses the live DeviceInteraction session, or starts a new one.",
             properties: ["device": stringProperty("Override device selector")]
         ),
         tool(
             "tap",
-            "Tap at x,y from the latest observe hierarchy hitPoint (not screenshot pixels). Every call sends a fresh touch; repeats at the same point are never deduped. If the returned hierarchy shows no change, that point is dead space: tap a child StaticText/Image hitPoint instead of retrying. Rows under a bar are marked hiddenBy in observe; scroll them into view first. The returned hierarchy can be mid-animation; observe again before concluding. iOS shortcuts: to scroll the current list to the top, in portrait tap the status bar (about x 80, y 25; it is not in the tree), in landscape (no status bar) tap empty NavigationBar space, not its title or buttons; tap the selected tab bar item again to pop that tab to its root screen; duration 1 opens a context menu (tap empty space to close it).",
+            "Tap an @x,y from the latest screen (not screenshot pixels) and return the new screen. Every call sends a fresh touch. (no change) was checked twice, so that point is dead space or the tap has no visible effect: tap a child's hitPoint from hierarchyPath instead of retrying. iOS shortcuts: to scroll the current list to the top, in portrait tap the status bar (about x 80, y 25; it is not listed), in landscape (no status bar) tap empty Nav space, not its title or buttons; tap the selected tab bar item again to pop that tab to its root screen; duration 1 opens a context menu (tap empty space to close it).",
             properties: [
                 "x": numberProperty("X coordinate"),
                 "y": numberProperty("Y coordinate"),
@@ -189,7 +189,7 @@ enum MCPRuntime {
         ),
         tool(
             "double_tap",
-            "Double-tap at coordinates from the latest observe hitPoint.",
+            "Double-tap an @x,y from the latest screen and return the new screen.",
             properties: [
                 "x": numberProperty("X coordinate"),
                 "y": numberProperty("Y coordinate"),
@@ -199,7 +199,7 @@ enum MCPRuntime {
         ),
         tool(
             "swipe",
-            "Swipe from one hitPoint to another. iOS shortcuts: back = swipe right from the left edge (from_x 2 to about 300); row actions (Delete, Archive) = swipe a List row left (about x 340 to 120), swipe it right to close; dismiss a sheet = swipe down from its navigation bar to near the bottom. Looking for a named item in a long list? A .searchable SearchField is only in the tree when the list is at its very top, so scroll to the top (see tap) and search instead of paging.",
+            "Swipe from one point to another and return the new screen. iOS shortcuts: back = swipe right from the left edge (from_x 2 to about 300); row actions (Delete, Archive) = swipe a List row left (about x 340 to 120), swipe it right to close; dismiss a sheet = swipe down from its navigation bar to near the bottom. Looking for a named item in a long list? A .searchable SearchField is only listed when the list is at its very top, so scroll to the top (see tap) and search instead of paging.",
             properties: [
                 "from_x": numberProperty("Start X"),
                 "from_y": numberProperty("Start Y"),
@@ -230,7 +230,7 @@ enum MCPRuntime {
         ),
         tool(
             "shake",
-            "Shake the simulator (motionShake to the foreground app, e.g. shake-to-undo or a debug menu). Simulator only. Returns a new hierarchy like the other gestures.",
+            "Shake the simulator (motionShake to the foreground app, e.g. shake-to-undo or a debug menu). Simulator only. Returns the new screen like the other gestures.",
             properties: [
                 "device": stringProperty("Override device selector"),
             ]
@@ -326,7 +326,7 @@ enum MCPRuntime {
             let device = try resolveDevice(arguments, config: config)
             return try toolResult(engine.installAndRun(target: target, device: device, config: config))
         case "observe":
-            return try synthesize("", arguments: arguments, config: config, engine: engine, includeScreenshot: true)
+            return try synthesize("", arguments: arguments, config: config, engine: engine, isObserve: true)
         case "tap":
             let x = try requireDouble(arguments, "x")
             let y = try requireDouble(arguments, "y")
@@ -399,11 +399,11 @@ enum MCPRuntime {
         arguments: [String: Any],
         config: Config,
         engine: InteractionEngine,
-        includeScreenshot: Bool = false
+        isObserve: Bool = false
     ) throws -> [String: Any] {
         let target = try config.resolvedCurrent()
         let device = try resolveDevice(arguments, config: config)
-        return try toolResult(engine.synthesize(target: target, device: device, command: command, includeScreenshot: includeScreenshot))
+        return try toolResult(engine.synthesize(target: target, device: device, command: command, isObserve: isObserve))
     }
 
     /// The device selector for this call. Also points every tool this call spawns (simctl,

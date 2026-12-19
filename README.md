@@ -56,7 +56,7 @@ Follow in order. Step 5 needs a human in a GUI and cannot be scripted.
    - Xcode: **Settings → Intelligence → Model Context Protocol → Allow External Agents to Use Xcode Tools** → **Always**. `xcrun mcp-server status` should report permission enabled.
    - First `observe` / `tap`: **"Allow 'DeviceAutomator' to access Xcode?"** — ask the user to click **Allow**. It is scoped to the daemon process, not the code signature, so it should not reappear on every reconnect. It can reappear after a daemon restart (including a Device Automator rebuild).
 
-6. **Verify.** These succeed without DeviceInteraction: `list_targets`, `get_target`, `list_devices`, `screenshot`. Then `observe` (the dialog from step 5 appears on first use). Search the `.txt` at `hierarchyPath` for `Application, pid:` and the screen's labels.
+6. **Verify.** These succeed without DeviceInteraction: `list_targets`, `get_target`, `list_devices`, `screenshot`. Then `observe` (the dialog from step 5 appears on first use). It must list the screen's labels.
 
 If the app needs a paired watch:
 
@@ -70,7 +70,7 @@ xcrun simctl boot <watch-udid>
 
 `scripts/run-mcp.sh` installs a re-signed copy to `~/Library/Application Support/DeviceAutomator/bin/DeviceAutomator` when that file is missing, or when the newest Release build under `~/Library/Developer/Xcode/DerivedData/DeviceAutomator-*` is newer than it. Otherwise the installed copy is exec'd as-is. So after a Release rebuild, relaunching MCP picks it up; to force a reinstall, delete the installed binary and relaunch MCP.
 
-`--self-test` on the binary runs identifier / observe-normalization checks (no Xcode).
+`--self-test` on the binary runs identifier / observe-normalization / screen-summary checks (no Xcode).
 
 ## Register the MCP server
 
@@ -138,8 +138,8 @@ Do this without asking, in one MCP connection:
 1. `get_target` — confirm app, scheme, bundle id, device.
 2. `boot_simulator` if the device is not booted (`list_devices` for a UDID).
 3. `install_and_run` after a code change (or once at the start if the binary is stale).
-4. `observe` — search/read **only the `.txt` at `hierarchyPath`**. Ignore `screenshotPath`. Tap `hitPoint`s from matching tree lines.
-5. `tap` / `type` / `swipe` / `double_tap` / `press_button` / `shake` as needed, then `observe` again. After every gesture, search the new `hierarchyPath` before doing anything else.
+4. `observe` — read the screen it returns and tap the `@x,y` of the line you want. Ignore `screenshotPath`.
+5. `tap` / `type` / `swipe` / `double_tap` / `press_button` / `shake` as needed. Each returns the new screen, so do not `observe` after it. Search the `.txt` at `hierarchyPath` only for what the screen text is missing.
 6. After another code change, `install_and_run` again, then `observe` / `tap` on the **same** DeviceInteraction session.
 7. Leave the session open. Do not call `end_session` between rebuilds.
 
@@ -164,51 +164,63 @@ Cap UI fix/re-verify at **5** attempts. Same symptom twice with no new evidence:
 
 ## Observe result
 
-`observe` and gesture tools return JSON text with these fields. Xcode's `logsPath` and `thumbnailScreenshotPath` are left out.
+`observe` and the gesture tools return the screen as text, usually 1,000 to 2,500 characters and never more than about 4,000:
 
-| Field | Use |
+```
+Screen: Edit Routine (was: Routines)
+applicationState: Running
+hierarchyPath: /var/folders/…/Device Automator FA002CBC-20_05_31_006-hierarchy-taps.txt
+Nav #Edit Routine @201,115
+Button 'Copy' #doc.on.doc @38,110
+TextField placeholder 'Name' =Leg day @187,208
+Switch 'Reminders' =1 @335,446
+Button 'Save' [Disabled] @201,532
+(3 hidden offscreen or under bars)
+```
+
+| Part | Meaning |
 | --- | --- |
-| `hierarchyPath` | **Only source of truth.** A `.txt` accessibility dump. Search/read this file. Quote lines. Tap its `hitPoint`s. |
+| `Screen:` | Navigation bar title, else the alert or sheet title, else `untitled`. Then what happened since the last result of this session: `(was: …)` another screen, `(changed)` same title with other content, `(no change)`. |
+| `The app is not in front: …` | Another app or SpringBoard (Home Screen, app switcher, system alert) is showing. |
 | `applicationState` | `Running` when a live tree was captured. Do not reinstall because of `NotRun` if `hierarchyPath` is set. |
-| `screenshotPath` | `observe` only; gestures do not return it. **Do not open**: it is not part of the default loop. PNG fallback only after the text procedure below has failed. |
+| `hierarchyPath` | The full `.txt` accessibility dump. Search it for anything the lines below leave out. |
+| `screenshotPath` | `observe` only; gestures do not return it. **Do not open**: PNG fallback only after the text procedure below has failed. |
+| Element lines | Type, `'label'`, `#identifier`, `placeholder '…'`, `=value`, `[Selected]` / `[Disabled]`, `@x,y`. Each part is left out when there is nothing to say. |
+| `(N hidden …)` | Labelled elements under a bar or off the window. Scroll to reach them. |
+| `(N more lines omitted …)` | The screen did not fit. `Other` elements go first, then images, then text, and controls last. |
+
+`Text` is `StaticText`, `Nav` is `NavigationBar`, `Spinner` is `ActivityIndicator` and `Progress` is `ProgressIndicator`. `@x,y` is the dump's `hitPoint`, after Device Automator moved it off dead space. Left out: unlabelled containers and images, the status bar, scroll bars, and text or images that repeat the label or value of the control around them. Labels over 300 characters are cut.
+
+After a gesture that changed nothing, or that left a spinner or an empty screen, Device Automator samples the screen once more, about 2 seconds later, before it answers. `observe` never waits. Xcode's `logsPath` and `thumbnailScreenshotPath` are left out. If the dump cannot be read, the result is Xcode's JSON with the same field names.
 
 ## Text-first procedure
 
-Mandatory. After **every** `observe` / `tap` / `type` / `swipe` / `double_tap` / `shake`:
+After **every** `observe` / `tap` / `type` / `swipe` / `double_tap` / `shake`:
 
-1. Take `hierarchyPath` from the tool JSON. It ends in `-hierarchy.txt`, or `-hierarchy-taps.txt` when a `hitPoint` was corrected or marked. Use it exactly as printed.
-2. Grep that file (or read it if short). Do **not** open any `.png` in the same step, even if `screenshotPath` is in the same JSON.
-3. Search for the control with `label:` / `identifier:` / `Button` / `Selected` / `Disabled`.
-4. Quote the matching line(s). If you will tap, use that line's `hitPoint: {x, y}` as `tap` `x`/`y` — integers are fine (`364.0` → `364`).
-5. Decide pass/fail from those lines only (label present, `Selected`, `Disabled`, navigation title, alert text). Put the quoted lines in the report.
+1. Read the returned lines. They answer "did the screen load", "is it selected" and "where do I tap". To tap, use the line's `@x,y`.
+2. If something is missing, grep the `.txt` at `hierarchyPath`, using the path exactly as printed. It ends in `-hierarchy.txt`, or `-hierarchy-taps.txt` when a `hitPoint` was corrected or marked. Search with `label:` / `identifier:` / `hiddenBy:` and tap that line's `hitPoint: {x, y}` (`364.0` → `364`).
+3. Decide pass/fail from those lines only (label present, `Selected`, `Disabled`, title, alert text). Put the quoted lines in the report. Do **not** open any `.png` in the same step.
 
 ### Worked example
 
-`observe` returns:
-
-```json
-{
-  "hierarchyPath": "/var/folders/…/Device Automator FA002CBC-20_05_31_006-hierarchy.txt",
-  "screenshotPath": "/var/folders/…/Device Automator FA002CBC-20_05_31_006-screenshot.png",
-  "applicationState": "Running"
-}
-```
-
-Search the **`.txt` only**, e.g. `grep -E "label: 'More'|label: 'Home'|identifier: 'ellipsis" "<hierarchyPath>"`. Tree hit:
+`observe` returns, among other lines:
 
 ```
-Application, pid: 65720, label: 'MyApp'
-StaticText, … label: 'Home', hitPoint: {201.0, 84.0}
+Screen: Home
+Button 'More' #ellipsis.circle @364,84
+```
+
+Then `tap` `x: 364` `y: 84`, and report those two lines. The same element in the `.txt`:
+
+```
 Button, {{346.0, 66.0}, {36.0, 36.0}}, identifier: 'ellipsis.circle', label: 'More', hitPoint: {364.0, 84.0}
 ```
-
-Then `tap` `x: 364` `y: 84`. Report those three lines. **Do not** open the PNG.
 
 Wrong: opening `screenshotPath` "to see the UI," then guessing a tap. `observe` always returns its path; that is not permission to open it.
 
 ### A tap that changed nothing: tap the child's hitPoint
 
-Device Automator never dedups, debounces, or caches taps. Every `tap` is sent to Xcode as a fresh touch, including repeats at the same point. If the new hierarchy shows no change, the point you tapped is not hit-testable in the app. Tapping it again will not help.
+Device Automator never dedups, debounces, or caches taps. Every `tap` is sent to Xcode as a fresh touch, including repeats at the same point. If the result says `(no change)`, the point you tapped is not hit-testable in the app. Tapping it again will not help.
 
 This often happens with SwiftUI `List` rows built as `Button { HStack { Image; Text; Spacer() } }.buttonStyle(.plain)` with no `.contentShape(Rectangle())`. The row `Button`'s accessibility frame spans the whole row, so its `hitPoint` is the row center. A plain-style button only receives touches on its drawn content, and the row center usually falls in the empty `Spacer()` gap. A person tapping there gets nothing either.
 
@@ -217,13 +229,13 @@ Button, {{16.0, 436.0}, {370.0, 52.0}}, label: 'Wave Charge', hitPoint: {201.0, 
  StaticText, {{68.0, 451.8}, {101.3, 20.3}}, label: 'Wave Charge', hitPoint: {118.7, 462.0}  ← tap this
 ```
 
-When a row-sized `Button` / `Cell` tap produces no change, tap the `hitPoint` of its `StaticText` or `Image` child instead. Mention the dead zone in your report, because real users hit it too.
+When a row-sized `Button` / `Cell` tap produces no change, tap the `hitPoint` of its `StaticText` or `Image` child instead; find it in the `.txt`, because the screen text does not repeat a child's label. Mention the dead zone in your report, because real users hit it too.
 
 Also check that the `hitPoint` is not covered by chrome. After scrolling, a row can sit behind the `NavigationBar` or status bar while its `hitPoint` stays in the tree. Compare its `y` with the `NavigationBar` frame, and scroll the row into the clear area before tapping.
 
 ### PNG fallback (only after text failed)
 
-Text has **failed** only when you already searched the `.txt` and still cannot answer the check because:
+Text has **failed** only when you read the screen lines, searched the `.txt` and still cannot answer the check because:
 
 - no node has a `label` / `identifier` for the control (missing accessibility), or
 - the question is color, spacing, overlap, or clipping — nothing in the dump encodes it, or
@@ -245,10 +257,10 @@ The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that l
 | `boot_simulator`, `shutdown_simulator` | `simctl boot` / `shutdown`. |
 | `screenshot` | CoreDevice PNG into Application Support (or an explicit path outside target trees). On a multi-display device (iPhone Duo) it captures the lit display, found with `devicectl device info displays`. |
 | `install_and_run` | Build + install + launch. **Must not** start a second DeviceInteraction session. Live session → `DeviceInteractionInstallAndRun` or CLI fallback. No session → CLI only; `observe` opens the one session later. |
-| `observe` | `DeviceInteractionSynthesize` with an empty command. Reuses the live session or starts a new identifier. |
-| `tap`, `double_tap`, `swipe`, `type`, `press_button` | Synthesize input, then a new hierarchy. Coordinates from the latest `hitPoint`. |
+| `observe` | `DeviceInteractionSynthesize` with an empty command, returned as [screen text](#observe-result). Reuses the live session or starts a new identifier. |
+| `tap`, `double_tap`, `swipe`, `type`, `press_button` | Synthesize input, then return the new screen. Coordinates from the latest `@x,y` or `hitPoint`. |
 | `tap` with `duration` | Long press: holds the touch for `duration` seconds (e.g. `tap(x: 355, y: 140, duration: 1.0)`). Use it for context menus and hold-to-confirm controls. `swipe` also takes `duration`. `double_tap` does not. |
-| `shake` | Simulator only. `simctl spawn <UDID> notifyutil -p com.apple.UIKit.SimulatorShake` (what the old Simulator Shake menu sent), then a new hierarchy. The foreground app gets `motionBegan`/`motionEnded(.motionShake)`. |
+| `shake` | Simulator only. `simctl spawn <UDID> notifyutil -p com.apple.UIKit.SimulatorShake` (what the old Simulator Shake menu sent), then the new screen. The foreground app gets `motionBegan`/`motionEnded(.motionShake)`. |
 | `set_orientation` | `devicectl` first; DeviceInteraction `orientation …` if that fails. |
 | `set_fold` | **Always fails today, changes nothing.** Checks `position` (closed, book, open, 0.0–1.0; omit to swap displays) and that the device has two built-in displays, then reports the lit display (cover or inner) and why it cannot fold: the only hinge control is SpringBoard's private display-tool service, limited to Apple-internal callers, and the simulator refuses a self-signed tool that claims its entitlement. `simctl`, `devicectl`, DeviceInteraction commands and XCUITest have no fold option. The call site is ready for a real mechanism if Xcode adds one. |
 | `end_session` | Optional close. Next `observe` starts a new identifier. Do not call this between rebuilds. |
@@ -263,7 +275,7 @@ The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that l
 | `Xcode did not confirm this gesture, so it may have landed` | Xcode timed out or hung up mid-gesture. It was not sent again. Check the returned screen, then repeat the gesture only if it had no effect. |
 | identifier in use / recently used / `IDEStatefulActionError` / no session key, still failing after a second `observe` | `reset_session`, then `observe`. Do not kill. Do not wait for a human cooldown. |
 | `applicationState: NotRun` but `hierarchyPath` is a live tree | Trust the tree. Do not `install_and_run` for that reason. |
-| Tempted to open `screenshotPath` to "see the UI" | Search the `.txt` at `hierarchyPath` instead. PNG only after that search cannot answer. |
+| Tempted to open `screenshotPath` to "see the UI" | Read the returned screen lines, then search the `.txt` at `hierarchyPath`. PNG only after that search cannot answer. |
 | `install_and_run` says it rebuilt with xcodebuild | The app is installed and launched. Continue with `observe`; it reconnects if the session had ended. |
 | `Xcode cannot drive device …` | Xcode refused the device. The message names the Xcode used and the ones installed. Open an Xcode whose iOS SDK covers the device's `osVersion`, or pin one with `DEVICE_AUTOMATOR_XCODE` ([below](#which-xcode-drives-a-device)). Do not retry: new identifiers cannot help. |
 | Allow dialog / no iOS 27+ runtime / empty signing identities | Stop and ask the user. |
@@ -284,10 +296,10 @@ Add this to the agent instruction file of the app being driven (`AGENTS.md`, `CL
 Before considering a UI-visible change done, prove it in the iOS Simulator from the **text** accessibility dump:
 
 1. `get_target`, then `install_and_run`. If a DeviceInteraction session is already live this must not start a second one.
-2. `observe`. Grep/read **only** the `.txt` at `hierarchyPath` for `label:` / `identifier:` / `Selected` / `Disabled`. Quote the matching lines in your report.
-3. `tap` using that line's `hitPoint: {x, y}` (`364.0` → `364`). Coordinates never come from pixels.
-4. After every gesture, search the new `hierarchyPath` before doing anything else. "Did the screen load?" is answered by `Application, pid:` / `NavigationBar` / `StaticText` lines.
-5. Do not open `screenshotPath` or call `screenshot` unless the `.txt` search cannot answer (no label/identifier, or color/overlap/clipping with no tree field). Say which pattern missed. The tree wins over the image.
+2. `observe`. Read the screen lines it returns and quote the ones that matter in your report. Grep the `.txt` at `hierarchyPath` only for something they leave out.
+3. `tap` using that line's `@x,y` (or `hitPoint` in the `.txt`). Coordinates never come from pixels.
+4. Every gesture returns the new screen and says `(was: …)`, `(changed)` or `(no change)`. Do not `observe` again unless it looks partial or is still loading.
+5. Do not open `screenshotPath` or call `screenshot` unless the screen lines and the `.txt` cannot answer (no label/identifier, or color/overlap/clipping with no tree field). Say which pattern missed. The tree wins over the image.
 6. On failure: fix the app, `install_and_run`, repeat from step 2. Cap at 5 attempts; same symptom twice with no new evidence: stop and report the lines.
 7. Leave the session open across rebuilds. Wedged: `reset_session`, then `observe`. Never kill DeviceAutomator. Never modify Device Automator.
 8. `applicationState: NotRun` with a live `hierarchyPath` is not a reason to reinstall. A first-use Xcode "Allow" dialog needs a human: stop and ask.
@@ -381,6 +393,8 @@ observe / tap / double_tap / swipe / type / press_button / shake / set_orientati
        session expired / device mismatch / Xcode gone: new session, send once more
        timeout / connection closed mid-call: new session, observe only, say it may have landed
   → rewrite applicationState NotRun → Running when a hierarchy was captured
+  → correct hitPoints, summarize the dump as screen text, compare with the session's last screen
+       gesture with no change, a spinner or an empty screen: sample once more
   → artifacts under /var/folders/…/T/ActionArtifacts/default/
        filenames use the session id, e.g. Device Automator FA002CBC-…-hierarchy.txt
        the folder name `default` is Xcode's dump slot, not the session id

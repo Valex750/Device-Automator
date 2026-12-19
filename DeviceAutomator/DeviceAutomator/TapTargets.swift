@@ -34,13 +34,6 @@ enum TapTargets {
         "SegmentedControl", "Picker", "PickerWheel", "MenuItem",
     ]
 
-    private struct Node {
-        let indent: Int
-        let type: String
-        let frame: CGRect?
-        let hitPoint: CGPoint?
-    }
-
     /// Writes an adjusted sibling copy of the dump and returns its path, or
     /// `path` unchanged when nothing needed changing or the file is unreadable.
     static func adjustFile(atPath path: String) -> String {
@@ -60,9 +53,9 @@ enum TapTargets {
     }
 
     static func adjust(_ text: String) -> String {
-        var lines = text.components(separatedBy: "\n")
-        let nodes = lines.map(parse)
-        let parents = parentIndices(nodes)
+        var lines = HierarchyNode.records(in: text)
+        let nodes = lines.map { HierarchyNode(record: $0) ?? HierarchyNode(indent: 0, type: "") }
+        let parents = HierarchyNode.parentIndices(nodes)
         // Index one past each node's subtree.
         var subtreeEnd = Array(repeating: nodes.count, count: nodes.count)
         for index in nodes.indices {
@@ -141,7 +134,75 @@ enum TapTargets {
         return lines.joined(separator: "\n")
     }
 
-    private static func parentIndices(_ nodes: [Node]) -> [Int?] {
+    private static func format(_ point: CGPoint) -> String {
+        String(format: "{%.1f, %.1f}", point.x, point.y)
+    }
+}
+
+/// One element of a hierarchy dump, such as
+/// `  Button, {{16.0, 208.3}, {370.0, 65.7}}, identifier: 'x', label: 'y', value: z, Selected, hitPoint: {201.0, 241.2}`.
+struct HierarchyNode {
+    var indent: Int
+    var type: String
+    var frame: CGRect?
+    var identifier: String?
+    var label: String?
+    var placeholder: String?
+    var value: String?
+    var flags: [String] = []
+    var hitPoint: CGPoint?
+    var hiddenBy: String?
+
+    init(indent: Int, type: String) {
+        self.indent = indent
+        self.type = type
+    }
+
+    /// Nil for anything that is not an element, such as the dump's header.
+    init?(record: String) {
+        guard let start = Self.match(Self.startPattern, in: record) else { return nil }
+        self.init(indent: start[1]?.count ?? 0, type: start[2] ?? "")
+        let numbers = (3...6).compactMap { start[$0].flatMap(Double.init) }
+        if numbers.count == 4 { frame = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]) }
+
+        // Quoted fields come first, in this order. What follows the last one is unquoted.
+        var rest = String(record.dropFirst(start[0]?.count ?? 0))
+        func quoted(_ pattern: NSRegularExpression) -> String? {
+            guard let found = Self.match(pattern, in: rest), let whole = found[0] else { return nil }
+            rest = String(rest.dropFirst(whole.count))
+            return found[1]
+        }
+        identifier = quoted(Self.identifierPattern)
+        _ = quoted(Self.titlePattern)
+        label = quoted(Self.labelPattern)
+        placeholder = quoted(Self.placeholderPattern)
+
+        guard let tail = Self.match(Self.tailPattern, in: rest) else { return }
+        value = tail[1]
+        flags = (tail[2] ?? "").components(separatedBy: ", ").filter { !$0.isEmpty }
+        if let x = tail[3].flatMap(Double.init), let y = tail[4].flatMap(Double.init) { hitPoint = CGPoint(x: x, y: y) }
+        hiddenBy = tail[5]
+    }
+
+    /// Splits a dump into its header lines and one string per element. A label can contain line
+    /// breaks, so an element may span several lines. Joining with a line break restores the dump.
+    static func records(in text: String) -> [String] {
+        var records: [String] = []
+        var isInsideTree = false
+        for line in text.components(separatedBy: "\n") {
+            if match(startPattern, in: line) != nil {
+                isInsideTree = true
+                records.append(line)
+            } else if isInsideTree {
+                records[records.count - 1] += "\n" + line
+            } else {
+                records.append(line)
+            }
+        }
+        return records
+    }
+
+    static func parentIndices(_ nodes: [HierarchyNode]) -> [Int?] {
         var stack: [Int] = []
         var parents: [Int?] = []
         for (index, node) in nodes.enumerated() {
@@ -152,34 +213,30 @@ enum TapTargets {
         return parents
     }
 
-    private static func parse(_ line: String) -> Node {
-        let indent = line.prefix(while: { $0 == " " }).count
-        let body = line.dropFirst(indent)
-        let type = body.split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
-        return Node(indent: indent, type: type, frame: frame(in: line), hitPoint: point(after: "hitPoint: ", in: line))
+    private static let number = #"(-?[\d.]+)"#
+    private static let flagNames = "Selected|Disabled|Focused"
+    private static let startPattern = regex(#"^( *)([A-Z]\w*), (?:\{\{\#(number), \#(number)\}, \{\#(number), \#(number)\}\}|pid: \d+)"#)
+    private static let identifierPattern = quotedPattern("identifier")
+    private static let titlePattern = quotedPattern("title")
+    private static let labelPattern = quotedPattern("label")
+    private static let placeholderPattern = quotedPattern("placeholderValue")
+    private static let tailPattern = regex(
+        #"^(?:, value: (.*?))?((?:, (?:\#(flagNames)))*)(?:, hitPoint: \{\#(number), \#(number)\}(?:, boxCenter: \{[^}]*\})?(?:, hiddenBy: (\w+))?)?\s*$"#
+    )
+
+    /// Dumps do not escape apostrophes, so a quote only ends the field when another field, a flag or
+    /// the end of the element follows.
+    private static func quotedPattern(_ key: String) -> NSRegularExpression {
+        regex(#"^, \#(key): '(.*?)'(?=, (?:title|label|placeholderValue|value|hitPoint): |, (?:\#(flagNames))(?:,|\s*$)|\s*$)"#)
     }
 
-    private static func frame(in line: String) -> CGRect? {
-        let numbers = captures(#"\{\{(-?[\d.]+), (-?[\d.]+)\}, \{(-?[\d.]+), (-?[\d.]+)\}\}"#, in: line)
-        guard numbers.count == 4 else { return nil }
-        return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+    /// `$` is the end of the element, not of a line inside a label.
+    private static func regex(_ pattern: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: pattern, options: .dotMatchesLineSeparators)
     }
 
-    private static func point(after key: String, in line: String) -> CGPoint? {
-        let numbers = captures(NSRegularExpression.escapedPattern(for: key) + #"\{(-?[\d.]+), (-?[\d.]+)\}"#, in: line)
-        guard numbers.count == 2 else { return nil }
-        return CGPoint(x: numbers[0], y: numbers[1])
-    }
-
-    private static func captures(_ pattern: String, in line: String) -> [Double] {
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) else { return [] }
-        return (1..<match.numberOfRanges).compactMap { i in
-            Range(match.range(at: i), in: line).flatMap { Double(line[$0]) }
-        }
-    }
-
-    private static func format(_ point: CGPoint) -> String {
-        String(format: "{%.1f, %.1f}", point.x, point.y)
+    private static func match(_ pattern: NSRegularExpression, in text: String) -> [String?]? {
+        guard let match = pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return (0..<match.numberOfRanges).map { i in Range(match.range(at: i), in: text).map { String(text[$0]) } }
     }
 }

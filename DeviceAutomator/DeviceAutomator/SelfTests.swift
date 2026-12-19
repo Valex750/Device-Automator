@@ -498,6 +498,8 @@ enum SelfTests {
         let unpinned = try? ProcessRunner.run(executable: "/usr/bin/env", arguments: [], extraEnvironment: ["DEVICE_AUTOMATOR_PROBE": "1"])
         expect(unpinned?.stdout.contains("DEVICE_AUTOMATOR_PROBE=1") == true, "extra environment still reaches the tool")
 
+        checkScreenSummary(expect)
+
         func swipe(_ arguments: [String: Any]) -> String {
             do { return try MCPRuntime.swipeCommand(arguments) } catch { return error.localizedDescription }
         }
@@ -533,5 +535,163 @@ enum SelfTests {
         }
         let report = "self-test: \(failures.count) failed\n" + failures.map { "- \($0)\n" }.joined()
         throw DeviceAutomatorError.commandFailed(report)
+    }
+
+    /// Synthetic dumps only: never paste a real app's tree here.
+    private static func checkScreenSummary(_ expect: (Bool, String) -> Void) {
+        func dump(_ rows: String, app: String = "com.example.demo") -> String {
+            """
+            Device orientation: Unknown
+            ------------------------
+            Application bundle identifier: \(app)
+            Application UI orientation: Portrait
+            Application, pid: 4242, label: 'Demo'
+             Window, {{0.0, 0.0}, {400.0, 800.0}}, hitPoint: {200.0, 400.0}
+
+            """ + rows
+        }
+        func screen(_ rows: String, app: String = "com.example.demo") -> ScreenSummary {
+            ScreenSummary(dump: TapTargets.adjust(dump(rows, app: app)))
+        }
+        func text(_ screen: ScreenSummary, previous: ScreenSummary? = nil) -> String {
+            screen.text(fields: [("hierarchyPath", "/tmp/x.txt")], previous: previous, targetBundleID: "com.example.demo")
+        }
+        func same(_ screen: ScreenSummary, _ lines: [String], _ message: String) {
+            expect(screen.lines == lines, "\(message): \(screen.lines)")
+        }
+
+        same(screen("""
+              StaticText, {{0.0, 100.0}, {200.0, 20.0}}, label: 'Pick this week's plan, then go', hitPoint: {100.0, 110.0}
+              Button, {{0.0, 140.0}, {200.0, 20.0}}, identifier: 'owner's.button', label: 'Sam's list', value: On, off, Selected, hitPoint: {100.0, 150.0}
+              StaticText, {{0.0, 180.0}, {200.0, 20.0}}, label: 'Line one
+            Line two', hitPoint: {100.0, 190.4}
+              Button, {{0.0, 220.0}, {200.0, 20.0}}, label: 'After', Disabled, hitPoint: {100.0, 230.0}
+            """), [
+            "Text 'Pick this week's plan, then go' @100,110",
+            "Button 'Sam's list' #owner's.button =On, off [Selected] @100,150",
+            "Text 'Line one Line two' @100,190",
+            "Button 'After' [Disabled] @100,230",
+        ], "apostrophes, commas and line breaks in labels")
+        let broken = dump("  StaticText, {{0.0, 0.0}, {9.0, 9.0}}, label: 'a\n\nb', hitPoint: {1.0, 2.0}\n")
+        expect(TapTargets.adjust(broken) == broken, "a label with line breaks leaves the dump unchanged")
+
+        let list = screen("""
+              NavigationBar, {{0.0, 50.0}, {400.0, 50.0}}, identifier: 'Settings', hitPoint: {200.0, 75.0}
+               StaticText, {{150.0, 60.0}, {100.0, 20.0}}, label: 'Settings', hitPoint: {200.0, 70.0}
+              CollectionView, {{0.0, 0.0}, {400.0, 800.0}}, hitPoint: {200.0, 400.0}
+               Other, {{370.0, 100.0}, {30.0, 600.0}}, label: 'Vertical scroll bar, 2 pages', value: 0%, hitPoint: {385.0, 400.0}
+               Cell, {{0.0, 100.0}, {400.0, 50.0}}, hitPoint: {200.0, 125.0}
+                Button, {{0.0, 100.0}, {400.0, 50.0}}, label: 'Units, Metric', hitPoint: {200.0, 125.0}
+                 StaticText, {{10.0, 110.0}, {60.0, 20.0}}, label: 'Units', hitPoint: {40.0, 120.0}
+                 StaticText, {{300.0, 110.0}, {60.0, 20.0}}, label: 'Metric', hitPoint: {330.0, 120.0}
+               Switch, {{0.0, 200.0}, {400.0, 50.0}}, label: 'Fill 1 of 1 slots', value: 1, hitPoint: {200.0, 225.0}
+                StaticText, {{10.0, 210.0}, {60.0, 20.0}}, label: 'Fill 1 of 1 slots', hitPoint: {40.0, 220.0}
+                Switch, {{300.0, 210.0}, {60.0, 30.0}}, value: 1, hitPoint: {330.0, 225.0}
+               Button, {{0.0, 300.0}, {400.0, 50.0}}, label: 'Row, 15 reps', hitPoint: {200.0, 325.0}
+                StaticText, {{10.0, 310.0}, {300.0, 30.0}}, label: '1', hitPoint: {160.0, 325.0}
+                Button, {{350.0, 310.0}, {30.0, 30.0}}, label: 'Row', hitPoint: {365.0, 325.0}
+                Image, {{320.0, 310.0}, {20.0, 20.0}}, identifier: 'chevron.forward', hitPoint: {330.0, 320.0}
+               TextField, {{0.0, 360.0}, {400.0, 30.0}}, placeholderValue: 'Notes', hitPoint: {200.0, 375.0}
+               Stepper, {{0.0, 400.0}, {400.0, 50.0}}, label: 'Sets: 2', value: 2, hitPoint: {200.0, 425.0}
+                StaticText, {{10.0, 410.0}, {60.0, 20.0}}, label: 'Sets: 2', hitPoint: {40.0, 420.0}
+                Button, {{150.0, 410.0}, {90.0, 30.0}}, identifier: 'Decrement', label: 'Decrement', Disabled, hitPoint: {195.0, 425.0}
+                Button, {{250.0, 410.0}, {50.0, 30.0}}, identifier: 'Increment', label: 'Increment', hitPoint: {275.0, 425.0}
+               Button, {{0.0, 750.0}, {400.0, 40.0}}, label: 'Below, hidden', hitPoint: {200.0, 770.0}
+                StaticText, {{10.0, 755.0}, {300.0, 30.0}}, label: 'Below', hitPoint: {160.0, 770.0}
+               StaticText, {{0.0, 900.0}, {400.0, 40.0}}, label: 'Offscreen', hitPoint: {200.0, 920.0}
+              TabBar, {{0.0, 740.0}, {400.0, 60.0}}, label: 'Tab Bar', hitPoint: {200.0, 770.0}
+               Button, {{0.0, 740.0}, {200.0, 60.0}}, label: 'Home', Selected, hitPoint: {100.0, 770.0}
+               Button, {{200.0, 740.0}, {200.0, 60.0}}, label: 'More', hitPoint: {300.0, 770.0}
+            """)
+        same(list, [
+            "Nav #Settings @200,75",
+            "Button 'Units, Metric' @40,120",
+            "Switch 'Fill 1 of 1 slots' =1 @330,225",
+            "Button 'Row, 15 reps' @200,325",
+            "Text '1' @160,325",
+            "Button 'Row' @365,325",
+            "TextField placeholder 'Notes' @200,375",
+            "Stepper 'Sets: 2' @200,425",
+            "Button 'Decrement' [Disabled] @195,425",
+            "Button 'Increment' @275,425",
+            "TabBar",
+            "Button 'Home' [Selected] @100,770",
+            "Button 'More' @300,770",
+        ], "a list: folded text, corrected hit points, nested controls, a stepper, tabs")
+        expect(list.hiddenCount == 2, "hidden rows are counted once each: \(list.hiddenCount)")
+        expect(text(list).hasPrefix("Screen: Settings\nhierarchyPath: /tmp/x.txt\nNav #Settings"), "header: \(text(list).prefix(80))")
+        expect(text(list).hasSuffix("\n(2 hidden offscreen or under bars)"), "hidden elements are mentioned last")
+
+        let alert = screen("""
+              Alert, {{50.0, 300.0}, {300.0, 200.0}}, label: 'Delete it?', hitPoint: {200.0, 400.0}
+               StaticText, {{60.0, 310.0}, {280.0, 20.0}}, label: 'Delete it?', hitPoint: {200.0, 320.0}
+               StaticText, {{60.0, 340.0}, {280.0, 20.0}}, label: 'This cannot be undone.', hitPoint: {200.0, 350.0}
+               Button, {{60.0, 400.0}, {130.0, 40.0}}, label: 'Delete', hitPoint: {125.0, 420.0}
+            """)
+        same(alert, [
+            "Alert 'Delete it?' @200,400", "Text 'This cannot be undone.' @200,350", "Button 'Delete' @125,420",
+        ], "an alert")
+        expect(text(alert, previous: list).hasPrefix("Screen: Delete it? (was: Settings)\n"), "a new screen names the old one")
+        expect(text(alert, previous: alert).hasPrefix("Screen: Delete it? (no change)\n"), "the same screen")
+        var ticked = list
+        ticked.lines[2] = "Switch 'Fill 1 of 1 slots' =0 @330,225"
+        expect(text(ticked, previous: list).hasPrefix("Screen: Settings (changed)\n"), "the same screen with other content")
+        expect(alert.needsSecondSample(after: alert) && !alert.needsSecondSample(after: list) && !alert.needsSecondSample(after: nil),
+               "only an unchanged screen is sampled again")
+
+        let splash = screen("""
+              StaticText, {{100.0, 400.0}, {200.0, 30.0}}, label: 'Demo', hitPoint: {200.0, 415.0}
+              ActivityIndicator, {{190.0, 500.0}, {20.0, 20.0}}, label: 'In progress', value: 1, hitPoint: {200.0, 510.0}
+               ActivityIndicator, {{190.0, 500.0}, {20.0, 20.0}}, value: 1, hitPoint: {200.0, 510.0}
+            """)
+        expect(splash.hasSpinner && splash.needsSecondSample(after: nil), "a spinner is sampled again")
+        expect(splash.lines.prefix(2) == ["Text 'Demo' @200,415", "Spinner 'In progress' @200,510"], "a splash screen: \(splash.lines)")
+        expect(text(splash).hasPrefix("Screen: untitled\n"), "a screen without a title")
+
+        let home = screen("""
+              StatusBar, {{0.0, 0.0}, {400.0, 50.0}}, hitPoint: {200.0, 25.0}
+               StaticText, {{60.0, 20.0}, {40.0, 20.0}}, label: '9:41', hitPoint: {80.0, 30.0}
+              Icon, {{20.0, 100.0}, {60.0, 60.0}}, identifier: 'Maps', label: 'Maps', hitPoint: {50.0, 130.0}
+            """, app: "com.apple.springboard")
+        same(home, ["Icon 'Maps' @50,130"], "the Home Screen without its status bar")
+        expect(text(home).hasPrefix("Screen: SpringBoard\nThe app is not in front: SpringBoard is"), "SpringBoard is called out: \(text(home))")
+        expect(text(screen("", app: "com.example.other")).contains("\nThe app is not in front: com.example.other is."), "another app is called out")
+
+        let blank = screen("  Other, {{0.0, 0.0}, {400.0, 800.0}}, hitPoint: {200.0, 400.0}")
+        expect(text(blank).contains("nothing labelled on screen") && blank.needsSecondSample(after: nil), "a tree without content is not silent")
+        expect(text(ScreenSummary(dump: "")).contains("no elements could be read"), "an empty dump is not silent")
+        expect(text(ScreenSummary(dump: "something else\n")).contains("no elements could be read"), "an unknown format is not silent")
+
+        let crowded = screen((0..<90).map { row in
+            let y = Double(row) * 8
+            return """
+                  Button, {{0.0, \(y)}, {40.0, 8.0}}, label: 'Button number \(row)', hitPoint: {20.0, \(y + 4)}
+                  StaticText, {{50.0, \(y)}, {40.0, 8.0}}, label: 'Some text in row \(row)', hitPoint: {70.0, \(y + 4)}
+                  Other, {{90.0, \(y)}, {40.0, 8.0}}, label: 'Some other element in row \(row)', hitPoint: {110.0, \(y + 4)}
+                """
+        }.joined(separator: "\n"))
+        let capped = text(crowded)
+        expect(capped.count <= ScreenSummary.maxCharacters, "the cap holds: \(capped.count)")
+        expect(crowded.lines.count == 270 && capped.contains("more lines omitted: search hierarchyPath"), "the cap is mentioned")
+        expect(capped.components(separatedBy: "'Button number").count == 91, "no control is dropped while text is left to drop")
+        expect(text(screen("  StaticText, {{0.0, 0.0}, {9.0, 9.0}}, label: '\(String(repeating: "long ", count: 2_000))', hitPoint: {1.0, 2.0}")).count < 500,
+               "a very long label is cut")
+
+        let missing = ScreenReading(result: #"{"hierarchyPath":"/nonexistent/x.txt"}"#)
+        expect(missing.screen == nil && missing.result.contains("/nonexistent/x.txt"), "an unreadable dump returns the result as it is")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("device-automator-self-test-\(getpid()).txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try? dump("  Button, {{0.0, 0.0}, {9.0, 9.0}}, label: 'Go', hitPoint: {1.0, 2.0}").write(to: file, atomically: true, encoding: .utf8)
+        for result in [
+            #"{"screenshotPath":"/s.png","hierarchyPath":"\#(file.path)","applicationState":"Running","note":"kept"}"#,
+            #"{"result":"{\"screenshotPath\":\"/s.png\",\"hierarchyPath\":\"\#(file.path)\",\"applicationState\":\"Running\",\"note\":\"kept\"}"}"#,
+        ] {
+            let reading = ScreenReading(result: result)
+            let shown = reading.screen?.text(fields: reading.fields, previous: nil, targetBundleID: nil)
+            expect(
+                shown == "Screen: untitled\napplicationState: Running\nhierarchyPath: \(file.path)\nscreenshotPath: /s.png\nnote: kept\nButton 'Go' @1,2",
+                "the result keeps every field name: \(shown ?? "nil")"
+            )
+        }
     }
 }
