@@ -27,7 +27,7 @@ final class ServerState {
 
 /// Minimal MCP server (JSON-RPC, Content-Length framing, NDJSON fallback).
 enum MCPRuntime {
-    static let version = "0.2.21"
+    static let version = "0.2.22"
 
     static func serve(from input: FileHandle, to output: FileHandle, state: ServerState) throws {
         var buffer = Data()
@@ -168,7 +168,7 @@ enum MCPRuntime {
         ),
         tool(
             "install_and_run",
-            "Build, install, and launch the current target app. If a DeviceInteraction session is already active, does not start a second one — rebuilds through that session or xcodebuild+devicectl/simctl, then keeps using the existing observe/tap session. If none is open, builds via xcodebuild without opening DeviceInteraction (observe/tap opens the one session). Does not modify app source.",
+            "Build, install and launch the current target app, wait until it is ready (up to about 10 s), and return its screen as observe does: do not call observe after it. Uses the live DeviceInteraction session, or opens the one session if none is live; never a second one. Says so when the app quit right after launch or had not settled. Does not modify app source.",
             properties: ["device": stringProperty("Override device selector")]
         ),
         tool(

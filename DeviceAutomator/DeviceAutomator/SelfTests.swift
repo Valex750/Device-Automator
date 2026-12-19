@@ -381,7 +381,7 @@ enum SelfTests {
         }
         expect(
             SessionFailure.installFallbackNote(for: .sessionNotFound)
-                == "Session had expired; rebuilt with xcodebuild. The next observe reconnects by itself.",
+                == "Session had expired; rebuilt with xcodebuild.",
             "an expired session gives one short install line"
         )
         for kind in [SessionFailureKind.deviceMismatch, .bridgeLost, .interrupted] {
@@ -523,6 +523,7 @@ enum SelfTests {
         expect(unpinned?.stdout.contains("DEVICE_AUTOMATOR_PROBE=1") == true, "extra environment still reaches the tool")
 
         checkScreenSummary(expect)
+        checkLaunchWatch(expect)
 
         func swipe(_ arguments: [String: Any]) -> String {
             do { return try MCPRuntime.swipeCommand(arguments) } catch { return error.localizedDescription }
@@ -562,6 +563,58 @@ enum SelfTests {
     }
 
     /// Synthetic dumps only: never paste a real app's tree here.
+    private static func checkLaunchWatch(_ expect: (Bool, String) -> Void) {
+        let app = "com.example.demo"
+        func screen(_ rows: String, app: String = app) -> ScreenSummary {
+            ScreenSummary(dump: "Application bundle identifier: \(app)\nApplication, pid: 4242, label: 'Demo'\n\(rows)")
+        }
+        let home = screen("  Button, {{0.0, 0.0}, {9.0, 9.0}}, label: 'Demo', hitPoint: {1.0, 2.0}", app: ScreenSummary.springBoard)
+        let alert = screen("  Alert, {{0.0, 0.0}, {9.0, 9.0}}, label: 'Allow?', hitPoint: {1.0, 2.0}", app: ScreenSummary.springBoard)
+        let splash = screen("  StaticText, {{0.0, 0.0}, {9.0, 9.0}}, label: 'Demo', hitPoint: {1.0, 2.0}")
+        let spinner = screen("  ActivityIndicator, {{0.0, 0.0}, {9.0, 9.0}}, value: 1, hitPoint: {1.0, 2.0}")
+        let empty = screen("  Other, {{0.0, 0.0}, {9.0, 9.0}}, hitPoint: {1.0, 2.0}")
+        let ready = screen("  Button, {{0.0, 0.0}, {9.0, 9.0}}, label: 'Go', hitPoint: {1.0, 2.0}")
+        let loading = screen("""
+              Button, {{0.0, 0.0}, {9.0, 9.0}}, label: 'Go', hitPoint: {1.0, 2.0}
+              ActivityIndicator, {{0.0, 20.0}, {9.0, 9.0}}, value: 1, hitPoint: {1.0, 25.0}
+            """)
+
+        /// Samples one second apart, until the first step that ends the wait.
+        func run(_ screens: [ScreenSummary?], pid: Int32? = nil, alive: Set<Int32> = [4242]) -> [LaunchWatch.Step] {
+            var watch = LaunchWatch(bundleID: app, pid: pid)
+            var steps: [LaunchWatch.Step] = []
+            for (second, screen) in screens.enumerated() {
+                let step = watch.step(screen, appPID: screen?.frontApp == app ? 4242 : 1, elapsed: TimeInterval(second), isRunning: alive.contains)
+                steps.append(step)
+                if step != .wait, step != .relaunch { break }
+            }
+            return steps
+        }
+        func check(_ steps: [LaunchWatch.Step], _ wanted: [LaunchWatch.Step], _ message: String) {
+            expect(steps == wanted, "launch: \(message): \(steps)")
+        }
+        let forever = 12
+        check(run([ready, ready]), [.wait, .settled], "two equal screens with a control are enough")
+        check(run([ready, loading, ready, ready]), [.wait, .wait, .wait, .settled], "a changing screen is not ready")
+        check(run([loading, loading]), [.wait, .settled], "a spinner beside usable controls does not block")
+        check(run([splash, ready, ready]), [.wait, .wait, .settled], "a splash is waited out")
+        check(run([splash, splash, splash, splash]), [.wait, .wait, .wait, .settled], "an app without controls settles after a pause")
+        check(run([home, home, home, home, home, ready, ready]), [.wait, .wait, .wait, .relaunch, .wait, .wait, .settled], "relaunched once when another app stays in front")
+        check(run([alert, alert]), [.wait, .settled], "a system alert is returned, not relaunched over")
+        check(run(Array(repeating: home, count: forever)), Array(repeating: .wait, count: 3) + [.relaunch] + Array(repeating: .wait, count: 6) + [.timedOut], "one relaunch, then the limit")
+        for (name, stuck) in [("spinner", spinner), ("empty screen", empty), ("unreadable dump", nil)] as [(String, ScreenSummary?)] {
+            check(run(Array(repeating: stuck, count: forever)), Array(repeating: .wait, count: 10) + [.timedOut], "\(name) until the limit")
+        }
+        check(run([home], pid: 77), [.crashed(pid: 77)], "a launched process that is gone")
+        check(run([splash, home], alive: []), [.wait, .crashed(pid: 4242)], "an app that was in front and is gone")
+        check(run([home, ready, ready], pid: 77, alive: [77]), [.wait, .wait, .settled], "a slow start is no crash")
+
+        expect(ScreenReading.appPID(in: "x\nApplication, pid: 4242, label: 'Demo'") == 4242, "pid from the dump")
+        expect(DeviceControl.parseLaunchedPID(#"{"result":{"process":{"processIdentifier":12}}}"#) == 12, "pid from a launch")
+        expect(DeviceControl.parseLaunchedPID("not json") == nil, "no pid from other output")
+        expect(DeviceControl.parseProcessIDs(#"{"result":{"runningProcesses":[{"processIdentifier":1},{"processIdentifier":12}]}}"#) == [1, 12], "running pids")
+    }
+
     private static func checkScreenSummary(_ expect: (Bool, String) -> Void) {
         func dump(_ rows: String, app: String = "com.example.demo") -> String {
             """

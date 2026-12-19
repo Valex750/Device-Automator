@@ -137,10 +137,10 @@ Do this without asking, in one MCP connection:
 
 1. `get_target` — confirm app, scheme, bundle id, device.
 2. `boot_simulator` if the device is not booted (`list_devices` for a UDID).
-3. `install_and_run` after a code change (or once at the start if the binary is stale).
-4. `observe` — read the screen it returns and tap the `@x,y` of the line you want. Ignore `screenshotPath`.
+3. `install_and_run` after a code change (or once at the start if the binary is stale). It waits for the app and returns its screen, so do not `observe` after it.
+4. `observe` when you start without an install. Read the returned screen and tap the `@x,y` of the line you want. Ignore `screenshotPath`.
 5. `tap` / `type` / `swipe` / `double_tap` / `press_button` / `shake` as needed. Each returns the new screen, so do not `observe` after it. Search the `.txt` at `hierarchyPath` only for what the screen text is missing.
-6. After another code change, `install_and_run` again, then `observe` / `tap` on the **same** DeviceInteraction session.
+6. After another code change, `install_and_run` again, then `tap` from the screen it returns, on the **same** DeviceInteraction session.
 7. Leave the session open. Do not call `end_session` between rebuilds.
 
 Stop and ask a human only for:
@@ -256,7 +256,7 @@ The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that l
 | `list_devices` | `devicectl list devices`, with each device's `osVersion` and `udid`. |
 | `boot_simulator`, `shutdown_simulator` | `simctl boot` / `shutdown`. |
 | `screenshot` | CoreDevice PNG into Application Support (or an explicit path outside target trees). On a multi-display device (iPhone Duo) it captures the lit display, found with `devicectl device info displays`. |
-| `install_and_run` | Build + install + launch. **Must not** start a second DeviceInteraction session. Live session → `DeviceInteractionInstallAndRun` or CLI fallback. No session → CLI only; `observe` opens the one session later. |
+| `install_and_run` | Build + install + launch, wait up to about 10 s until the app is in front and its screen is steady, then return one line about the build and the [screen text](#observe-result). Live session → `DeviceInteractionInstallAndRun` or CLI fallback. No session → CLI, and it opens the one session; **must not** start a second one. Xcode's Allow dialog can therefore appear here. |
 | `observe` | `DeviceInteractionSynthesize` with an empty command, returned as [screen text](#observe-result). Reuses the live session or starts a new identifier. |
 | `tap`, `double_tap`, `swipe`, `type`, `press_button` | Synthesize input, then return the new screen. Coordinates from the latest `@x,y` or `hitPoint`. |
 | `tap` with `duration` | Long press: holds the touch for `duration` seconds (e.g. `tap(x: 355, y: 140, duration: 1.0)`). Use it for context menus and hold-to-confirm controls. `swipe` also takes `duration`. `double_tap` does not. |
@@ -276,7 +276,10 @@ The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that l
 | identifier in use / recently used / `IDEStatefulActionError` / no session key, still failing after a second `observe` | `reset_session`, then `observe`. Do not kill. Do not wait for a human cooldown. |
 | `applicationState: NotRun` but `hierarchyPath` is a live tree | Trust the tree. Do not `install_and_run` for that reason. |
 | Tempted to open `screenshotPath` to "see the UI" | Read the returned screen lines, then search the `.txt` at `hierarchyPath`. PNG only after that search cannot answer. |
-| `install_and_run` says it rebuilt with xcodebuild | The app is installed and launched. Continue with `observe`; it reconnects if the session had ended. |
+| `install_and_run` says it rebuilt with xcodebuild | The app is installed and launched, and the session is open again. Continue from the returned screen. |
+| `install_and_run` says the app quit right after launch | The build is good, but the app crashed. Fix the app; do not repeat the install. |
+| `install_and_run` says the screen had not settled | The install succeeded. The returned screen is current; `observe` if it was still loading. |
+| `install_and_run` says the screen could not be read | The install succeeded, but the session could not be opened or was lost. Call `observe`. |
 | `Xcode cannot drive device …` | Xcode refused the device. The message names the Xcode used and the ones installed. Open an Xcode whose iOS SDK covers the device's `osVersion`, or pin one with `DEVICE_AUTOMATOR_XCODE` ([below](#which-xcode-drives-a-device)). Do not retry: new identifiers cannot help. |
 | Allow dialog / no iOS 27+ runtime / empty signing identities | Stop and ask the user. |
 | Several `DeviceAutomator` PIDs, one `--daemon` | Expected. Do not kill. |
@@ -295,8 +298,8 @@ Add this to the agent instruction file of the app being driven (`AGENTS.md`, `CL
 
 Before considering a UI-visible change done, prove it in the iOS Simulator from the **text** accessibility dump:
 
-1. `get_target`, then `install_and_run`. If a DeviceInteraction session is already live this must not start a second one.
-2. `observe`. Read the screen lines it returns and quote the ones that matter in your report. Grep the `.txt` at `hierarchyPath` only for something they leave out.
+1. `get_target`, then `install_and_run`. It returns the app's screen. If a DeviceInteraction session is already live this must not start a second one.
+2. Read the returned screen lines (`observe` returns them too, when nothing was installed) and quote the ones that matter in your report. Grep the `.txt` at `hierarchyPath` only for something they leave out.
 3. `tap` using that line's `@x,y` (or `hitPoint` in the `.txt`). Coordinates never come from pixels.
 4. Every gesture returns the new screen and says `(was: …)`, `(changed)` or `(no change)`. Do not `observe` again unless it looks partial or is still loading.
 5. Do not open `screenshotPath` or call `screenshot` unless the screen lines and the `.txt` cannot answer (no label/identifier, or color/overlap/clipping with no tree field). Say which pattern missed. The tree wins over the image.
@@ -368,8 +371,11 @@ install_and_run   when the daemon has NO live DeviceInteraction session
        ~/Library/Application Support/DeviceAutomator/derived/<target>/
   → find .app under Build/Products/
   → xcrun devicectl device install app   (fallback: simctl install)
+  → open the one session, as observe does below
+       (before the launch: opening it can put SpringBoard in front of the app.
+        If it cannot be opened, the install still succeeds and says to call observe)
   → xcrun devicectl device process launch (fallback: simctl launch)
-  → does NOT call DeviceInteractionStart*
+  → wait for the app, as below
 ```
 
 `set_target` writes config and **ends** any live DeviceInteraction session.
@@ -402,8 +408,18 @@ observe / tap / double_tap / swipe / type / press_button / shake / set_orientati
 install_and_run   when the daemon HAS a live session
   → DeviceInteractionInstallAndRun(existing interactionSessionKey)
   → on failure: same xcodebuild + devicectl/simctl path as cold install
-       (a session that expired or lost its Xcode is cleared; the next observe starts a new one)
-  → does NOT StartSession
+       (a session that expired or lost its Xcode is cleared and replaced; a live one is kept)
+  → wait for the app
+
+wait for the app (after every successful install)
+  → DeviceInteractionSynthesize (empty command) about twice a second, for at most 10 s
+       done: the dump belongs to the target bundle id and two samples in a row are equal
+             (a screen without controls, such as a splash, must stay equal for 3 s)
+       a system alert in front: done, return it
+       another app in front after 3 s: launch once more
+       launched process gone (devicectl device info processes): report a crash
+       limit reached: return the current screen and say it had not settled
+  → other agents wait meanwhile: the daemon runs one tool call at a time
 ```
 
 `end_session` / `reset_session` call Xcode `DeviceInteractionEndSession`, clear the key, keep the daemon and mcpbridge. The next `observe` / `tap` mints a **new** identifier. Prefer leaving the session open. Use `reset_session` when the session is wedged.

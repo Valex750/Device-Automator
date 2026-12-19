@@ -10,6 +10,9 @@ struct ScreenSummary: Equatable {
     /// Elements under a bar or off the window. They need scrolling, so only their number is shown.
     var hiddenCount = 0
     var hasSpinner = false
+    /// Something visible that can be operated. A splash or a full-screen spinner has none.
+    var hasControls = false
+    var hasAlert = false
     /// SpringBoard shows an app as a card while it opens or closes, and in the app switcher.
     var showsAppCard = false
     /// Bundle id of the app the dump belongs to.
@@ -27,6 +30,7 @@ struct ScreenSummary: Equatable {
         "SearchField", "TextView", "Slider", "Stepper", "SegmentedControl", "Picker", "PickerWheel",
         "DatePicker", "MenuItem", "Tab", "TabBar", "Alert", "ActivityIndicator", "ProgressIndicator",
     ]
+    private static let passive: Set<String> = ["TabBar", "Alert", "ActivityIndicator", "ProgressIndicator"]
     private static let toggles: Set<String> = ["Switch", "Toggle", "CheckBox", "RadioButton"]
     private static let shortTypes = [
         "StaticText": "Text", "NavigationBar": "Nav", "ActivityIndicator": "Spinner", "ProgressIndicator": "Progress",
@@ -74,6 +78,8 @@ struct ScreenSummary: Equatable {
                 continue
             }
             if node.type == "ActivityIndicator", node.value != "0" { hasSpinner = true }
+            if node.type == "Alert" { hasAlert = true }
+            if Self.controls.contains(node.type), !Self.passive.contains(node.type) { hasControls = true }
             let line = Self.line(for: node)
             if !lines.contains(line) { lines.append(line) }
         }
@@ -253,6 +259,8 @@ struct ScreenReading {
     private(set) var fields: [(key: String, value: String)] = []
     /// Nil when the result names no readable dump; then `result` is all there is to return.
     private(set) var screen: ScreenSummary?
+    /// Process of the app the dump belongs to. Not part of the screen: a relaunch does not change it.
+    private(set) var appPID: Int32?
 
     init(result: String) {
         self.result = result
@@ -265,6 +273,12 @@ struct ScreenReading {
             found[key].map { (key, $0) }
         }
         screen = ScreenSummary(dump: dump)
+        appPID = Self.appPID(in: dump)
+    }
+
+    static func appPID(in dump: String) -> Int32? {
+        dump.range(of: #"Application, pid: \d+"#, options: .regularExpression)
+            .flatMap { Int32(dump[$0].split(separator: " ").last ?? "") }
     }
 
     private static func json(_ text: String) -> Any? {

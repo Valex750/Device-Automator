@@ -88,6 +88,35 @@ enum DeviceControl {
         return parseDisplays(result.stdout)
     }
 
+    /// Whether `pid` still runs on the device. nil when the list cannot be read.
+    static func isRunning(pid: Int32, device: String) -> Bool? {
+        guard let result = try? ProcessRunner.xcrun([
+            "devicectl", "device", "info", "processes",
+            "--device", device,
+            "--json-output", "-",
+            "--quiet",
+            "--timeout", "10",
+        ]), result.succeeded else {
+            return nil
+        }
+        let pids = parseProcessIDs(result.stdout)
+        return pids.isEmpty ? nil : pids.contains(pid)
+    }
+
+    static func parseProcessIDs(_ json: String) -> Set<Int32> {
+        let rows = (parseResult(json)?["runningProcesses"] as? [[String: Any]]) ?? []
+        return Set(rows.compactMap { ($0["processIdentifier"] as? NSNumber)?.int32Value })
+    }
+
+    /// The process `devicectl device process launch` reports.
+    static func parseLaunchedPID(_ json: String) -> Int32? {
+        ((parseResult(json)?["process"] as? [String: Any])?["processIdentifier"] as? NSNumber)?.int32Value
+    }
+
+    private static func parseResult(_ json: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["result"] as? [String: Any]
+    }
+
     static func parseActiveDisplayID(_ json: String) -> String? {
         activeDisplay(in: parseDisplays(json))?.uniqueId
     }

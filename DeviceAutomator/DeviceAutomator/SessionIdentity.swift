@@ -122,7 +122,7 @@ enum SessionFailure {
         case .interrupted: reason = "Xcode stopped answering"
         case .identifierInUse, .missingKey, .statefulAction, .deviceRejected, .other: return nil
         }
-        return "\(reason); rebuilt with xcodebuild. The next observe reconnects by itself."
+        return "\(reason); rebuilt with xcodebuild."
     }
 
     static let mayHaveLandedNote =

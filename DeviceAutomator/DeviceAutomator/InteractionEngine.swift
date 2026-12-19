@@ -143,25 +143,107 @@ final class InteractionEngine {
         return "Shut down \(device)."
     }
 
+    /// Builds, installs and launches, then waits for the app and returns its screen. Opens the one
+    /// DeviceInteraction session when none is live; never a second one. Once the app is installed,
+    /// nothing that goes wrong with the session or the screen makes the install an error.
     func installAndRun(target: AppTarget, device: String, config: Config) throws -> String {
-        // A live DeviceInteraction session must not be replaced. Rebuild through
-        // that session, or via xcodebuild + simctl/devicectl, then keep observe/tap on it.
         endSessionIfForOtherDevice(than: device)
+        var note: String?
         if hasLiveSession {
             do {
-                return try deviceInteractionInstall(target: target, device: device)
+                let said = try deviceInteractionInstall(target: target, device: device)
+                return screenAfterInstall(said, target: target, device: device, pid: nil)
             } catch {
                 let kind = SessionFailure.classify(error.localizedDescription)
-                if let note = SessionFailure.installFallbackNote(for: kind) {
+                if let reason = SessionFailure.installFallbackNote(for: kind) {
                     EngineLog.write("session: install dropped the session (\(kind)): \(error.localizedDescription)")
                     dropSession(after: kind)
-                    return "\(note)\n\(try buildInstallLaunch(target: target, device: device, config: config))"
+                    note = reason
+                } else {
+                    note = "Apple DeviceInteraction install failed on the existing session (\(error.localizedDescription)). Rebuilt with xcodebuild/devicectl without opening a second session."
                 }
-                let fallback = try buildInstallLaunch(target: target, device: device, config: config)
-                return "Apple DeviceInteraction install failed on the existing session (\(error.localizedDescription)). Rebuilt with xcodebuild/devicectl without opening a second session.\n\(fallback)"
             }
         }
-        return try buildInstallLaunch(target: target, device: device, config: config)
+        let built = try buildAndInstall(target: target, device: device, config: config)
+        // Opening a session can push the app behind SpringBoard, so it comes before the launch.
+        var sessionError: Error?
+        do { try ensureSession(target: target, device: device) } catch { sessionError = error }
+        let pid = try launchApp(bundleId: built.bundleID, device: device)
+        let summary = [note, "\(built.summary), launched \(built.bundleID) on \(device)."].compactMap { $0 }.joined(separator: "\n")
+        if let sessionError {
+            return "\(summary)\n\(Self.noScreenNote(sessionError))"
+        }
+        return screenAfterInstall(summary, target: target, device: device, pid: pid)
+    }
+
+    private static func noScreenNote(_ error: Error) -> String {
+        "The app is installed, but its screen could not be read (\(error.localizedDescription)). Call observe."
+    }
+
+    private func screenAfterInstall(_ summary: String, target: AppTarget, device: String, pid: Int32?) -> String {
+        do {
+            return "\(summary)\n\(try waitForApp(target: target, device: device, pid: pid))"
+        } catch {
+            let kind = SessionFailure.classify(error.localizedDescription)
+            EngineLog.write("session: no screen after install (\(kind)): \(error.localizedDescription)")
+            if SessionFailure.recovery(for: kind, command: "") != .none { dropSession(after: kind) }
+            return "\(summary)\n\(Self.noScreenNote(error))"
+        }
+    }
+
+    /// Samples the screen until `LaunchWatch` is satisfied. Other agents wait meanwhile, so the
+    /// limit is short and a single sample may not take the usual 90 seconds.
+    private func waitForApp(target: AppTarget, device: String, pid: Int32?) throws -> String {
+        guard let bundleID = target.bundleId else { throw DeviceAutomatorError.missingArgument("bundle_id") }
+        var watch = LaunchWatch(bundleID: bundleID, pid: pid)
+        var hasRecovered = false
+        let start = ProcessInfo.processInfo.systemUptime
+        while true {
+            let reading: ScreenReading
+            do {
+                let raw = try sendSynthesize(target: target, device: device, command: "", timeout: 30)
+                reading = ScreenReading(result: ObserveNormalization.rewrite(raw, includeScreenshot: false))
+            } catch {
+                let kind = SessionFailure.classify(error.localizedDescription)
+                guard !hasRecovered, SessionFailure.recovery(for: kind, command: "") != .none else { throw error }
+                EngineLog.write("session: recovering after install from \(kind): \(error.localizedDescription)")
+                hasRecovered = true
+                dropSession(after: kind)
+                try ensureSession(target: target, device: device)
+                watch.pid = nil
+                continue
+            }
+            let step = watch.step(
+                reading.screen,
+                appPID: reading.appPID,
+                elapsed: ProcessInfo.processInfo.systemUptime - start,
+                isRunning: { DeviceControl.isRunning(pid: $0, device: device) ?? true }
+            )
+            switch step {
+            case .wait:
+                Thread.sleep(forTimeInterval: 0.4)
+            case .relaunch:
+                EngineLog.write("session: \(reading.screen?.frontApp ?? "another app") is in front after install, launching again")
+                do {
+                    if let pid = try launchApp(bundleId: bundleID, device: device) { watch.pid = pid }
+                } catch {
+                    EngineLog.write("session: second launch failed: \(error.localizedDescription)")
+                }
+            case .settled:
+                return finish(reading, note: nil, target: target)
+            case .crashed(let pid):
+                return finish(reading, note: "The app quit right after launch (process \(pid) is gone), so it probably crashed.", target: target)
+            case .timedOut:
+                return finish(reading, note: "The screen had not settled after \(Int(LaunchWatch.limit)) s; this is how it looks now.", target: target)
+            }
+        }
+    }
+
+    private func finish(_ reading: ScreenReading, note: String?, target: AppTarget) -> String {
+        // A new build starts over, so it is not compared with the screen before it.
+        lastScreen = reading.screen
+        let screen = reading.screen?.text(fields: reading.fields, previous: nil, targetBundleID: target.bundleId) ?? reading.result
+        return [note, screen].compactMap { $0 }.joined(separator: "\n")
     }
 
     /// `isObserve` is explicit because `shake` also sends an empty command.
@@ -264,10 +346,12 @@ final class InteractionEngine {
         if let dict = result as? [String: Any], dict["isError"] as? Bool == true {
             throw DeviceAutomatorError.commandFailed(text)
         }
-        return text
+        // Anything else Xcode says is kept: it may be a failure it did not flag as one.
+        guard text.contains("Application installed and running") else { return text }
+        return "Built, installed and launched \(target.bundleId ?? target.name) on \(device) through the open Xcode session."
     }
 
-    private func sendSynthesize(target: AppTarget, device: String, command: String) throws -> String {
+    private func sendSynthesize(target: AppTarget, device: String, command: String, timeout: TimeInterval = 90) throws -> String {
         guard let sessionKey else {
             throw DeviceAutomatorError.commandFailed("No DeviceInteraction session key.")
         }
@@ -278,7 +362,7 @@ final class InteractionEngine {
         let result = try connected().callTool(
             "DeviceInteractionSynthesize",
             arguments: arguments,
-            timeout: 90
+            timeout: timeout
         )
         let text = try MCPResult.flatten(result)
         if let dict = result as? [String: Any], dict["isError"] as? Bool == true {
@@ -570,7 +654,7 @@ final class InteractionEngine {
         return ["workspaceIdentifier": id, "tabIdentifier": id]
     }
 
-    private func buildInstallLaunch(target: AppTarget, device: String, config: Config) throws -> String {
+    private func buildAndInstall(target: AppTarget, device: String, config: Config) throws -> (summary: String, bundleID: String) {
         guard let projectPath = target.projectPath, let scheme = target.scheme, let bundleId = target.bundleId else {
             throw DeviceAutomatorError.commandFailed("install_and_run needs project_path, scheme, and bundle_id on the target.")
         }
@@ -589,8 +673,7 @@ final class InteractionEngine {
         let app = try Self.findApp(in: derived)
         try TargetGuard.ensureWriteIsOutsideTargets(destination: app, config: config)
         try installApp(app: app, device: device)
-        try launchApp(bundleId: bundleId, device: device)
-        return "Built \(scheme), installed \(app.lastPathComponent), launched \(bundleId) on \(device)."
+        return ("Built \(scheme), installed \(app.lastPathComponent)", bundleId)
     }
 
     private func installApp(app: URL, device: String) throws {
@@ -605,16 +688,21 @@ final class InteractionEngine {
         try install.throwIfFailed(label: "devicectl install app")
     }
 
-    private func launchApp(bundleId: String, device: String) throws {
+    /// Brings the app to the front, starting it if needed. Returns its process id when known.
+    @discardableResult
+    private func launchApp(bundleId: String, device: String) throws -> Int32? {
         let launch = try ProcessRunner.xcrun([
             "devicectl", "device", "process", "launch",
             "--device", device,
+            "--json-output", "-",
             bundleId,
         ])
-        if launch.succeeded { return }
+        if launch.succeeded { return DeviceControl.parseLaunchedPID(launch.stdout) }
         let sim = try ProcessRunner.xcrun(["simctl", "launch", device, bundleId])
-        if sim.succeeded { return }
+        // Prints "<bundle id>: <pid>".
+        if sim.succeeded { return Int32(sim.stdout.split(whereSeparator: \.isWhitespace).last ?? "") }
         try launch.throwIfFailed(label: "devicectl process launch")
+        return nil
     }
 
     private static func findApp(in derived: URL) throws -> URL {
