@@ -498,6 +498,32 @@ enum SelfTests {
         let unpinned = try? ProcessRunner.run(executable: "/usr/bin/env", arguments: [], extraEnvironment: ["DEVICE_AUTOMATOR_PROBE": "1"])
         expect(unpinned?.stdout.contains("DEVICE_AUTOMATOR_PROBE=1") == true, "extra environment still reaches the tool")
 
+        func swipe(_ arguments: [String: Any]) -> String {
+            do { return try MCPRuntime.swipeCommand(arguments) } catch { return error.localizedDescription }
+        }
+        let canonicalSwipe: [String: Any] = ["from_x": 1, "from_y": 2.5, "to_x": 3, "to_y": 4]
+        let aliasSwipe: [String: Any] = ["x": 10, "y": 20, "x2": 30, "y2": 40]
+        expect(swipe(canonicalSwipe) == "t 1 2.5 f 3 4", "swipe with the documented names")
+        expect(swipe(aliasSwipe) == "t 10 20 f 30 40", "swipe accepts x, y, x2, y2")
+        expect(
+            swipe(aliasSwipe.merging(["duration": 0.5]) { $1 }) == "t 10 20 f 30 40 0.5",
+            "swipe aliases keep the duration"
+        )
+        expect(swipe(canonicalSwipe.merging(aliasSwipe) { $1 }) == "t 1 2.5 f 3 4", "the documented names win over aliases")
+        expect(swipe(["from_x": 1, "from_y": 2, "x2": 30, "y2": 40]) == "t 1 2 f 30 40", "swipe names can be mixed")
+        expect(
+            swipe(aliasSwipe.merging(["from_x": NSNull()]) { $1 }) == "t 10 20 f 30 40",
+            "a null documented name falls back to its alias"
+        )
+        expect(
+            swipe(aliasSwipe.merging(["from_x": "left"]) { $1 }).hasPrefix("Missing required argument 'from_x'."),
+            "an unusable documented name is reported, not replaced by its alias"
+        )
+        expect(
+            swipe(["x": 10]) == "Missing required arguments 'from_y', 'to_x', 'to_y'. swipe takes numbers from_x, from_y, to_x, to_y.",
+            "every missing swipe argument is listed at once: \(swipe(["x": 10]))"
+        )
+
         var negative = Data("Content-Length: -5\r\n\r\n{}".utf8)
         expect((try? JSONRPC.extractContentLength(from: &negative)) == nil, "negative Content-Length is rejected")
 

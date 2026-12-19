@@ -27,7 +27,7 @@ final class ServerState {
 
 /// Minimal MCP server (JSON-RPC, Content-Length framing, NDJSON fallback).
 enum MCPRuntime {
-    static let version = "0.2.17"
+    static let version = "0.2.18"
 
     static func serve(from input: FileHandle, to output: FileHandle, state: ServerState) throws {
         var buffer = Data()
@@ -340,15 +340,7 @@ enum MCPRuntime {
             let y = try requireDouble(arguments, "y")
             return try synthesize("d \(format(x)) \(format(y))", arguments: arguments, config: config, engine: engine)
         case "swipe":
-            let fromX = try requireDouble(arguments, "from_x")
-            let fromY = try requireDouble(arguments, "from_y")
-            let toX = try requireDouble(arguments, "to_x")
-            let toY = try requireDouble(arguments, "to_y")
-            var command = "t \(format(fromX)) \(format(fromY)) f \(format(toX)) \(format(toY))"
-            if let duration = JSONValue.double(arguments, "duration") {
-                command += " \(format(duration))"
-            }
-            return try synthesize(command, arguments: arguments, config: config, engine: engine)
+            return try synthesize(swipeCommand(arguments), arguments: arguments, config: config, engine: engine)
         case "type":
             let text = try requireString(arguments, "text")
             return try synthesize("sender keyboard kbd \(text)", arguments: arguments, config: config, engine: engine)
@@ -441,6 +433,32 @@ enum MCPRuntime {
             throw DeviceAutomatorError.missingArgument(key)
         }
         return value
+    }
+
+    /// Agents often guess `x`, `y`, `x2`, `y2`, so those work as unadvertised fallbacks. A
+    /// `from_`/`to_` name that is present always wins, even when its value is unusable.
+    static func swipeCommand(_ arguments: [String: Any]) throws -> String {
+        let names = [("from_x", "x"), ("from_y", "y"), ("to_x", "x2"), ("to_y", "y2")]
+        var points: [String] = []
+        var missing: [String] = []
+        for (name, alias) in names {
+            let isGiven = arguments[name] != nil && !(arguments[name] is NSNull)
+            if let value = JSONValue.double(arguments, isGiven ? name : alias) {
+                points.append(format(value))
+            } else {
+                missing.append("'\(name)'")
+            }
+        }
+        guard missing.isEmpty else {
+            throw DeviceAutomatorError.commandFailed(
+                "Missing required argument\(missing.count == 1 ? "" : "s") \(missing.joined(separator: ", ")). swipe takes numbers from_x, from_y, to_x, to_y."
+            )
+        }
+        var command = "t \(points[0]) \(points[1]) f \(points[2]) \(points[3])"
+        if let duration = JSONValue.double(arguments, "duration") {
+            command += " \(format(duration))"
+        }
+        return command
     }
 
     private static func format(_ value: Double) -> String {
