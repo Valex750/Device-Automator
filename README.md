@@ -50,7 +50,7 @@ Follow in order. Step 5 needs a human in a GUI and cannot be scripted.
    ```
    It does **not** need to match the identity that signs the app you will drive. By default the script uses the first valid `Apple Development` identity. To pin one, write its name to `~/Library/Application Support/DeviceAutomator/signing-identity` (or set `DEVICE_AUTOMATOR_SIGNING_IDENTITY`); nothing in the repo needs editing. It must be a real identity name, not ad-hoc (`--sign -`). If the list is empty, ask the user to add their Apple ID in Xcode → Settings → Accounts, then retry.
 
-4. **Register the MCP server** ([below](#register-the-mcp-server)), then confirm `list_targets` works and that **20** tools are listed, including `reset_session`.
+4. **Register the MCP server** ([below](#register-the-mcp-server)), then confirm `list_targets` works and that **21** tools are listed, including `reset_session`.
 
 5. **Human-only approvals.** There is no CLI for these:
    - Xcode: **Settings → Intelligence → Model Context Protocol → Allow External Agents to Use Xcode Tools** → **Always**. `xcrun mcp-server status` should report permission enabled.
@@ -195,7 +195,7 @@ After a gesture that changed nothing, or that left a spinner, an empty screen or
 
 ## Text-first procedure
 
-After **every** `observe` / `tap` / `type` / `swipe` / `double_tap` / `shake`:
+After **every** `install_and_run` / `observe` / `tap` / `type` / `swipe` / `double_tap` / `shake`:
 
 1. Read the returned lines. They answer "did the screen load", "is it selected" and "where do I tap". To tap, use the line's `@x,y`.
 2. If something is missing, grep the `.txt` at `hierarchyPath`, using the path exactly as printed. It ends in `-hierarchy.txt`, or `-hierarchy-taps.txt` when a `hitPoint` was corrected or marked. Search with `label:` / `identifier:` / `hiddenBy:` and tap that line's `hitPoint: {x, y}` (`364.0` → `364`).
