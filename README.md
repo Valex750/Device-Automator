@@ -189,7 +189,7 @@ Button 'Save' [Disabled] @201,532
 | `(N hidden …)` | Labelled elements under a bar or off the window. Scroll to reach them. |
 | `(N more lines omitted …)` | The screen did not fit. `Other` elements go first, then images, then text, and controls last. |
 
-`Text` is `StaticText`, `Nav` is `NavigationBar`, `Spinner` is `ActivityIndicator` and `Progress` is `ProgressIndicator`. `@x,y` is the dump's `hitPoint`, after Device Automator moved it off dead space. Left out: unlabelled containers and images, the status bar, scroll bars, and text or images that repeat the label or value of the control around them. Labels over 300 characters are cut.
+`Text` is `StaticText`, `Nav` is `NavigationBar`, `Spinner` is `ActivityIndicator` and `Progress` is `ProgressIndicator`. `@x,y` is the dump's `hitPoint`, after Device Automator moved it off dead space and off smaller controls with their own action. Left out: unlabelled containers and images, the status bar, scroll bars, and text or images that repeat the label or value of the control around them. Labels over 300 characters are cut.
 
 After a gesture that changed nothing, or that left a spinner, an empty screen or an app still opening, Device Automator samples the screen once more, about 2 seconds later, before it answers. `observe` never waits. Xcode's `logsPath` and `thumbnailScreenshotPath` are left out. If the dump cannot be read, the result is Xcode's JSON with the same field names.
 

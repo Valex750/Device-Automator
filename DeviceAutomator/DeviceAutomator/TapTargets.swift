@@ -11,6 +11,11 @@ import Foundation
 /// a visible descendant of the same type (the real control) if there is one,
 /// otherwise to the first visible descendant.
 ///
+/// A row can also hold a smaller control with its own action, such as a menu button
+/// in a row that opens a detail screen. A point on that control would do something
+/// else than the element says, so the hitPoint never moves there, and it moves away
+/// when the center happens to lie on it.
+///
 /// Rows scrolled under a NavigationBar/TabBar/Toolbar, or off the window, keep
 /// their frames in the tree but cannot be tapped. Such hitPoints get
 /// `hiddenBy: <bar>` (or `offscreen`) so agents scroll before tapping. Only
@@ -18,7 +23,7 @@ import Foundation
 /// same Window outside that container count. Sheets and menus hide what is
 /// underneath from accessibility, so their bars never cover the presenter.
 enum TapTargets {
-    static let header = "# Device Automator: a Button/Cell/Link/Switch whose box center misses all its children has hitPoint moved onto a visible child (a same-type child first); boxCenter is the original. hiddenBy marks a hitPoint under a bar or offscreen, on the element and on each of its children: scroll the row into view before tapping any of them.\n"
+    static let header = "# Device Automator: a Button/Cell/Link/Switch whose box center misses all its children, or lies on a smaller control with another label, has hitPoint moved onto a visible child (a same-type child first); boxCenter is the original. hiddenBy marks a hitPoint under a bar or offscreen, on the element and on each of its children: scroll the row into view before tapping any of them.\n"
 
     private static let adjustable: Set<String> = ["Button", "Cell", "Link", "Switch"]
     private static let bars: Set<String> = ["NavigationBar", "TabBar", "Toolbar"]
@@ -100,6 +105,19 @@ enum TapTargets {
             return nil
         }
 
+        /// Descendants of `index` that are controls of their own. One with no label, with a label the
+        /// element repeats, or about as large as the element is the element's own control or content.
+        func separateControls(in index: Int) -> [Int] {
+            guard let frame = nodes[index].frame else { return [] }
+            let said = [nodes[index].label, nodes[index].value].compactMap { $0 }
+            return ((index + 1)..<subtreeEnd[index]).filter { child in
+                guard adjustable.contains(nodes[child].type), nodes[child].type != "Cell",
+                      let label = nodes[child].label, !label.isEmpty, let childFrame = nodes[child].frame else { return false }
+                return !said.contains { $0.contains(label) }
+                    && childFrame.width * childFrame.height < frame.width * frame.height / 2
+            }
+        }
+
         for index in nodes.indices {
             let node = nodes[index]
             guard tappable.contains(node.type), var target = node.hitPoint else { continue }
@@ -107,11 +125,17 @@ enum TapTargets {
             if adjustable.contains(node.type), let frame = node.frame {
                 let descendants = (index + 1)..<subtreeEnd[index]
                 let childFrames = descendants.compactMap { nodes[$0].frame }.filter { $0.width > 0 && $0.height > 0 }
-                if !childFrames.isEmpty, !childFrames.contains(where: { $0.contains(target) }) {
+                // A Cell is only a container: what is inside it is listed on its own.
+                let separate = node.type == "Cell" ? [] : separateControls(in: index)
+                func isOnSeparateControl(_ point: CGPoint) -> Bool {
+                    separate.contains { nodes[$0].frame?.contains(point) ?? false }
+                }
+                if !childFrames.isEmpty, !childFrames.contains(where: { $0.contains(target) }) || isOnSeparateControl(target) {
                     let candidates = descendants.filter { child in
+                        guard !separate.contains(where: { $0 <= child && child < subtreeEnd[$0] }) else { return false }
                         guard let point = nodes[child].hitPoint, let childFrame = nodes[child].frame,
                               childFrame.width > 0, childFrame.height > 0 else { return false }
-                        return frame.contains(point) && hiddenBy(point, node: child) == nil
+                        return frame.contains(point) && !isOnSeparateControl(point) && hiddenBy(point, node: child) == nil
                     }
                     if let pick = candidates.first(where: { nodes[$0].type == node.type }) ?? candidates.first,
                        let point = nodes[pick].hitPoint {

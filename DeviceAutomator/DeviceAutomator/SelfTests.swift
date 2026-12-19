@@ -182,6 +182,30 @@ enum SelfTests {
             "only the dead-center Button and Switch are rewritten"
         )
 
+        let rowsWithMenus = TapTargets.adjust("""
+         Button, {{0.0, 0.0}, {400.0, 70.0}}, label: 'First, Big', hitPoint: {200.0, 35.0}
+          Image, {{10.0, 10.0}, {50.0, 50.0}}, label: 'icon', hitPoint: {35.0, 35.0}
+          StaticText, {{70.0, 10.0}, {90.0, 20.0}}, label: 'First', hitPoint: {115.0, 20.0}
+          Button, {{70.0, 40.0}, {120.0, 20.0}}, label: 'Kind: A', hitPoint: {130.0, 50.0}
+           Button, {{70.0, 40.0}, {120.0, 20.0}}, hitPoint: {130.0, 50.0}
+         Button, {{0.0, 100.0}, {400.0, 70.0}}, label: 'Second', hitPoint: {200.0, 135.0}
+          StaticText, {{70.0, 110.0}, {90.0, 20.0}}, label: 'Second', hitPoint: {115.0, 120.0}
+          Button, {{70.0, 125.0}, {180.0, 20.0}}, label: 'Kind: B', hitPoint: {160.0, 135.0}
+         Button, {{0.0, 200.0}, {400.0, 40.0}}, label: 'Set 1, 5 kg', hitPoint: {200.0, 220.0}
+          Image, {{190.0, 210.0}, {20.0, 20.0}}, label: 'Trash', hitPoint: {200.0, 220.0}
+          Button, {{0.0, 200.0}, {400.0, 40.0}}, label: '1, 5 kg, next', hitPoint: {200.0, 220.0}
+         Button, {{0.0, 300.0}, {400.0, 40.0}}, label: 'Theme, Dark', hitPoint: {200.0, 320.0}
+          StaticText, {{10.0, 310.0}, {60.0, 20.0}}, label: 'Theme', hitPoint: {40.0, 320.0}
+          Button, {{330.0, 310.0}, {60.0, 20.0}}, label: 'Dark', hitPoint: {360.0, 320.0}
+         Button, {{0.0, 400.0}, {400.0, 40.0}}, label: 'Only', hitPoint: {200.0, 420.0}
+          Button, {{330.0, 410.0}, {60.0, 20.0}}, label: 'Info', hitPoint: {360.0, 420.0}
+        """).components(separatedBy: "\n")
+        expect(rowsWithMenus[0].contains("hitPoint: {35.0, 35.0}, boxCenter"), "a row does not take the point of a control with another action: \(rowsWithMenus[0])")
+        expect(rowsWithMenus[5].contains("hitPoint: {115.0, 120.0}, boxCenter"), "a center on such a control moves off it: \(rowsWithMenus[5])")
+        expect(rowsWithMenus[8].hasSuffix("hitPoint: {200.0, 220.0}"), "a full-size inner button is the row itself: \(rowsWithMenus[8])")
+        expect(rowsWithMenus[11].contains("hitPoint: {360.0, 320.0}, boxCenter"), "an inner button the row names is still preferred: \(rowsWithMenus[11])")
+        expect(rowsWithMenus[14].hasSuffix("hitPoint: {200.0, 420.0}"), "with only another control inside, the center stays: \(rowsWithMenus[14])")
+
         let scrolledList = """
          Window, {{0.0, 0.0}, {402.0, 874.0}}, hitPoint: {201.0, 437.0}
           Toolbar, {{0.0, 0.0}, {402.0, 874.0}}, hitPoint: {201.0, 437.0}
