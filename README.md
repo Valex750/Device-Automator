@@ -417,7 +417,8 @@ wait for the app (after every successful install)
              (a screen without controls, such as a splash, must stay equal for 3 s)
        a system alert in front: done, return it
        another app in front after 3 s: launch once more
-       launched process gone (devicectl device info processes): report a crash
+       Xcode reports Crashed, or the launched process is gone
+         (devicectl device info processes): report a crash, do not launch again
        limit reached: return the current screen and say it had not settled
   → other agents wait meanwhile: the daemon runs one tool call at a time
 ```

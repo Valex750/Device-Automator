@@ -197,6 +197,8 @@ final class InteractionEngine {
         guard let bundleID = target.bundleId else { throw DeviceAutomatorError.missingArgument("bundle_id") }
         var watch = LaunchWatch(bundleID: bundleID, pid: pid)
         var hasRecovered = false
+        var samples: [String] = []
+        defer { EngineLog.write("launch: \(samples.joined(separator: ", "))") }
         let start = ProcessInfo.processInfo.systemUptime
         while true {
             let reading: ScreenReading
@@ -213,9 +215,12 @@ final class InteractionEngine {
                 watch.pid = nil
                 continue
             }
+            let state = reading.fields.first { $0.key == "applicationState" }?.value
+            samples.append("\(reading.screen?.frontApp ?? "unreadable") \(state ?? "-")")
             let step = watch.step(
                 reading.screen,
                 appPID: reading.appPID,
+                state: state,
                 elapsed: ProcessInfo.processInfo.systemUptime - start,
                 isRunning: { DeviceControl.isRunning(pid: $0, device: device) ?? true }
             )
@@ -231,8 +236,8 @@ final class InteractionEngine {
                 }
             case .settled:
                 return finish(reading, note: nil, target: target)
-            case .crashed(let pid):
-                return finish(reading, note: "The app quit right after launch (process \(pid) is gone), so it probably crashed.", target: target)
+            case .crashed:
+                return finish(reading, note: "The app quit right after launch and is no longer running, so it probably crashed.", target: target)
             case .timedOut:
                 return finish(reading, note: "The screen had not settled after \(Int(LaunchWatch.limit)) s; this is how it looks now.", target: target)
             }

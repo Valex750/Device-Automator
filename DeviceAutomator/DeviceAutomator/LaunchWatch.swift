@@ -8,7 +8,7 @@ struct LaunchWatch {
         /// Another app is still in front: launch once more.
         case relaunch
         case settled
-        case crashed(pid: Int32)
+        case crashed
         case timedOut
     }
 
@@ -30,7 +30,7 @@ struct LaunchWatch {
     }
 
     /// `elapsed` counts from the launch. `isRunning` is asked only while another app is in front.
-    mutating func step(_ screen: ScreenSummary?, appPID: Int32?, elapsed: TimeInterval, isRunning: (Int32) -> Bool) -> Step {
+    mutating func step(_ screen: ScreenSummary?, appPID: Int32?, state: String?, elapsed: TimeInterval, isRunning: (Int32) -> Bool) -> Step {
         let giveUp: Step = elapsed >= Self.limit ? .timedOut : .wait
         guard let screen else { return giveUp }
         let isUnchanged = screen == previous
@@ -38,7 +38,10 @@ struct LaunchWatch {
         previous = screen
 
         guard screen.frontApp == bundleID else {
-            if let pid, !isRunning(pid) { return .crashed(pid: pid) }
+            // Checked before the relaunch, which would hide the crash. Xcode knows about an app it
+            // launched itself even when no sample ever showed it.
+            if state == "Crashed" { return .crashed }
+            if let pid, !isRunning(pid) { return .crashed }
             // A system alert, such as a permission request, waits for the agent.
             if screen.hasAlert { return isUnchanged ? .settled : giveUp }
             if elapsed >= Self.relaunchAfter, !hasRelaunched {

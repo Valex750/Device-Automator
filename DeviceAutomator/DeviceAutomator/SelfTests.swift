@@ -580,11 +580,11 @@ enum SelfTests {
             """)
 
         /// Samples one second apart, until the first step that ends the wait.
-        func run(_ screens: [ScreenSummary?], pid: Int32? = nil, alive: Set<Int32> = [4242]) -> [LaunchWatch.Step] {
+        func run(_ screens: [ScreenSummary?], pid: Int32? = nil, alive: Set<Int32> = [4242], state: String = "Running") -> [LaunchWatch.Step] {
             var watch = LaunchWatch(bundleID: app, pid: pid)
             var steps: [LaunchWatch.Step] = []
             for (second, screen) in screens.enumerated() {
-                let step = watch.step(screen, appPID: screen?.frontApp == app ? 4242 : 1, elapsed: TimeInterval(second), isRunning: alive.contains)
+                let step = watch.step(screen, appPID: screen?.frontApp == app ? 4242 : 1, state: state, elapsed: TimeInterval(second), isRunning: alive.contains)
                 steps.append(step)
                 if step != .wait, step != .relaunch { break }
             }
@@ -605,8 +605,9 @@ enum SelfTests {
         for (name, stuck) in [("spinner", spinner), ("empty screen", empty), ("unreadable dump", nil)] as [(String, ScreenSummary?)] {
             check(run(Array(repeating: stuck, count: forever)), Array(repeating: .wait, count: 10) + [.timedOut], "\(name) until the limit")
         }
-        check(run([home], pid: 77), [.crashed(pid: 77)], "a launched process that is gone")
-        check(run([splash, home], alive: []), [.wait, .crashed(pid: 4242)], "an app that was in front and is gone")
+        check(run([home], pid: 77), [.crashed], "a launched process that is gone")
+        check(run([splash, home], alive: []), [.wait, .crashed], "an app that was in front and is gone")
+        check(run([home], state: "Crashed"), [.crashed], "Xcode reports the crash of an app no sample showed")
         check(run([home, ready, ready], pid: 77, alive: [77]), [.wait, .wait, .settled], "a slow start is no crash")
 
         expect(ScreenReading.appPID(in: "x\nApplication, pid: 4242, label: 'Demo'") == 4242, "pid from the dump")
