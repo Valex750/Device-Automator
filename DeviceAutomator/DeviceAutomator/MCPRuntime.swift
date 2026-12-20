@@ -27,7 +27,7 @@ final class ServerState {
 
 /// Minimal MCP server (JSON-RPC, Content-Length framing, NDJSON fallback).
 enum MCPRuntime {
-    static let version = "0.2.23"
+    static let version = "0.2.24"
 
     static func serve(from input: FileHandle, to output: FileHandle, state: ServerState) throws {
         var buffer = Data()
@@ -95,7 +95,7 @@ enum MCPRuntime {
                     "protocolVersion": requested,
                     "capabilities": ["tools": ["listChanged": true]],
                     "serverInfo": ["name": "DeviceAutomator", "version": version],
-                    "instructions": "Drive a configured iOS app like a person. observe and every gesture return the screen inline: read it first and tap its @x,y. Grep the .txt at hierarchyPath only for what the inline screen is missing, and Read screenshotPath only when that grep cannot answer. Reuse one DeviceInteraction session across rebuilds; do not kill DeviceAutomator or call end_session between observe/tap cycles. If a session is wedged, call reset_session. Never modify the target app source. Prefer iOS shortcuts over repeated scrolling or tapping (search field, status-bar scroll-to-top, edge-swipe back, tab re-tap, clear-text button); tap, swipe, and type list them. A gesture already returns the screen it led to, so do not call observe after it unless that screen looks partial or is still loading.",
+                    "instructions": "Drive a configured iOS app like a person. observe and every gesture return the screen inline: read it first and tap its @x,y. Grep the .txt at hierarchyPath only for what the inline screen is missing, and Read screenshotPath only when that grep cannot answer. Reuse one DeviceInteraction session across rebuilds; do not kill DeviceAutomator or call end_session between observe/tap cycles. If a session is wedged, call reset_session. Never modify the target app source. Prefer iOS shortcuts over repeated scrolling or tapping (search field, status-bar scroll-to-top, edge-swipe back, tab re-tap, clear-text button); tap, swipe, and type list them. A gesture already returns the screen it led to, so do not call observe after it unless that screen looks partial or is still loading. A result with unreadableOverlay is the one screenshot exception: read its screenshotPath for that system overlay only, then return to the screen text once a result carries overlayCleared.",
                 ]
             case "ping":
                 result = [:]
@@ -173,7 +173,7 @@ enum MCPRuntime {
         ),
         tool(
             "observe",
-            "The current screen, one line per element: Type 'label' #identifier =value [Selected] [Disabled] [Focused] @x,y. Tap the @x,y. Text is StaticText, Nav is NavigationBar, Spinner is ActivityIndicator, Progress is ProgressIndicator. Text already in its control's label is not repeated. The first line names the screen and says (was: ...), (changed) or (no change) since the last result. '(N hidden ...)' counts elements under a bar or offscreen: scroll to reach them. hierarchyPath is the full tree (.txt): Grep it only for something missing here, such as unlabelled images, hidden rows (marked hiddenBy) or omitted lines, and tap its hitPoint. Do not Read screenshotPath unless that grep cannot answer (color, overlap, missing label). Reuses the live DeviceInteraction session, or starts a new one.",
+            "The current screen, one line per element: Type 'label' #identifier =value [Selected] [Disabled] [Focused] @x,y. Tap the @x,y. Text is StaticText, Nav is NavigationBar, Spinner is ActivityIndicator, Progress is ProgressIndicator. Text already in its control's label is not repeated. The first line names the screen and says (was: ...), (changed) or (no change) since the last result. '(N hidden ...)' counts elements under a bar or offscreen: scroll to reach them. hierarchyPath is the full tree (.txt): Grep it only for something missing here, such as unlabelled images, hidden rows (marked hiddenBy) or omitted lines, and tap its hitPoint. Do not Read screenshotPath unless that grep cannot answer (color, overlap, missing label). unreadableOverlay means a system overlay (e.g. a Passwords sheet) covers the screen and its contents are not in the tree: read screenshotPath for that overlay only and tap by the estimate it describes; gestures return screenshotPath too while it is up. The first readable tree after it carries overlayCleared: go back to the screen text and stop reading screenshots. Reuses the live DeviceInteraction session, or starts a new one.",
             properties: ["device": stringProperty("Override device selector")]
         ),
         tool(

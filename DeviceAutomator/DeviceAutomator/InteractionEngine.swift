@@ -17,6 +17,9 @@ final class InteractionEngine {
     private var sessionDevice: String?
     /// What the session last showed, to tell the agent what changed.
     private var lastScreen: ScreenSummary?
+    /// Whether the last result returned carried `unreadableOverlay`, so the first readable one after
+    /// it says `overlayCleared`. Set only from results that are returned, not from discarded samples.
+    private var overlayShown = false
 
     var hasLiveSession: Bool {
         Self.isLive(
@@ -204,7 +207,7 @@ final class InteractionEngine {
             let reading: ScreenReading
             do {
                 let raw = try sendSynthesize(target: target, device: device, command: "", timeout: 30)
-                reading = ScreenReading(result: ObserveNormalization.rewrite(raw, includeScreenshot: false))
+                reading = normalize(raw, includeScreenshot: false)
             } catch {
                 let kind = SessionFailure.classify(error.localizedDescription)
                 guard !hasRecovered, SessionFailure.recovery(for: kind, command: "") != .none else { throw error }
@@ -247,6 +250,7 @@ final class InteractionEngine {
     private func finish(_ reading: ScreenReading, note: String?, target: AppTarget) -> String {
         // A new build starts over, so it is not compared with the screen before it.
         lastScreen = reading.screen
+        overlayShown = reading.overlayShown
         let screen = reading.screen?.text(fields: reading.fields, previous: nil, targetBundleID: target.bundleId) ?? reading.result
         return [note, screen].compactMap { $0 }.joined(separator: "\n")
     }
@@ -285,7 +289,7 @@ final class InteractionEngine {
     private func readScreen(target: AppTarget, device: String, command: String, isObserve: Bool) throws -> String {
         func sample(_ command: String) throws -> ScreenReading {
             let raw = try sendSynthesize(target: target, device: device, command: command)
-            return ScreenReading(result: ObserveNormalization.rewrite(raw, includeScreenshot: isObserve))
+            return normalize(raw, includeScreenshot: isObserve)
         }
         var reading = try sample(command)
         if !isObserve, let screen = reading.screen, screen.needsSecondSample(after: lastScreen) {
@@ -298,10 +302,21 @@ final class InteractionEngine {
                 EngineLog.write("session: second sample failed: \(error.localizedDescription)")
             }
         }
+        overlayShown = reading.overlayShown
         guard let screen = reading.screen else { return reading.result }
         let previous = lastScreen
         lastScreen = screen
         return screen.text(fields: reading.fields, previous: previous, targetBundleID: target.bundleId)
+    }
+
+    /// Rewrites a result against the overlay state of the last returned one. The new state travels
+    /// with the reading and is kept only if that reading is returned.
+    private func normalize(_ raw: String, includeScreenshot: Bool) -> ScreenReading {
+        var shown = overlayShown
+        let result = ObserveNormalization.rewrite(raw, includeScreenshot: includeScreenshot, overlayShown: &shown)
+        var reading = ScreenReading(result: result)
+        reading.overlayShown = shown
+        return reading
     }
 
     /// Simulator only. Posts the Darwin notification the old Simulator "Shake"
