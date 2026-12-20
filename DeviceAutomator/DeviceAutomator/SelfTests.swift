@@ -574,6 +574,12 @@ enum SelfTests {
         expect(running.count == 2, "only Xcode GUI processes are found, not its helpers: \(running)")
         expect(running.first?.pid == 37372 && running.first?.appPath == "/Applications/Xcode_27.1.app", "the GUI app path and pid are parsed")
         expect(running.last?.appPath == "/Users/me/Apps/Xcode Beta.app", "an app path with a space and launch arguments is parsed")
+        expect(XcodeToolchain.isTrustedBundle(owner: 0, mode: 0o755, currentUID: 501), "a root-owned Xcode is trusted")
+        expect(XcodeToolchain.isTrustedBundle(owner: 501, mode: 0o755, currentUID: 501), "an Xcode this user owns is trusted")
+        expect(!XcodeToolchain.isTrustedBundle(owner: 502, mode: 0o755, currentUID: 501), "another user's Xcode is not trusted")
+        expect(!XcodeToolchain.isTrustedBundle(owner: 501, mode: 0o775, currentUID: 501), "a group-writable Xcode is not trusted")
+        expect(!XcodeToolchain.isTrustedBundle(owner: 0, mode: 0o757, currentUID: 501), "a world-writable Xcode is not trusted")
+        expect(!XcodeToolchain.isTrustedBundle(atPath: "/nonexistent/Xcode.app", currentUID: 501), "a missing bundle is not trusted")
 
         let deviceJSON = #"""
         {"result":{"devices":[
