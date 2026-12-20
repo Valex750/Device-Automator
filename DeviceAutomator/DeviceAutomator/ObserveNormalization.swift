@@ -6,26 +6,53 @@ import Foundation
 enum ObserveNormalization {
     /// `includeScreenshot` is true for `observe` only: a gesture result leaves out `screenshotPath`.
     static func rewrite(_ text: String, includeScreenshot: Bool) -> String {
+        var overlayShown = false
+        return rewrite(text, includeScreenshot: includeScreenshot, overlayShown: &overlayShown)
+    }
+
+    /// `overlayShown` says whether the previous result carried `unreadableOverlay`;
+    /// it is updated from this result so the next one can say `overlayCleared`.
+    static func rewrite(_ text: String, includeScreenshot: Bool, overlayShown: inout Bool) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if looksLikeJSONObject(trimmed),
            let data = trimmed.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) {
-            if let string = serialize(rewriteValue(json, includeScreenshot: includeScreenshot)) {
+            if let string = serialize(rewriteValue(json, includeScreenshot: includeScreenshot, overlayShown: &overlayShown)) {
                 return string
             }
         }
         return rewriteRawText(text)
     }
 
-    private static func rewriteValue(_ value: Any, includeScreenshot: Bool) -> Any {
+    private static func rewriteValue(_ value: Any, includeScreenshot: Bool, overlayShown: inout Bool) -> Any {
         if var dict = value as? [String: Any] {
+            var overlay: UnreadableOverlay.Finding?
+            var scan = UnreadableOverlay.Scan.noTree
+            if let path = dict["hierarchyPath"] as? String,
+               !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                scan = UnreadableOverlay.scan(fileAt: path)
+                if case .overlay(let finding) = scan { overlay = finding }
+            }
             dict["logsPath"] = nil
             dict["thumbnailScreenshotPath"] = nil
-            if !includeScreenshot { dict["screenshotPath"] = nil }
-            dict = dict.mapValues { rewriteValue($0, includeScreenshot: includeScreenshot) }
+            // The overlay can only be read from the screenshot, so a gesture keeps it then.
+            if !includeScreenshot, overlay == nil { dict["screenshotPath"] = nil }
+            for (key, nested) in dict {
+                dict[key] = rewriteValue(nested, includeScreenshot: includeScreenshot, overlayShown: &overlayShown)
+            }
             if let path = dict["hierarchyPath"] as? String,
                !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 dict["hierarchyPath"] = TapTargets.adjustFile(atPath: path)
+                switch scan {
+                case .overlay(let finding):
+                    dict["unreadableOverlay"] = UnreadableOverlay.warning(for: finding)
+                    overlayShown = true
+                case .clear where overlayShown:
+                    dict["overlayCleared"] = UnreadableOverlay.clearedNotice
+                    overlayShown = false
+                case .clear, .noTree:
+                    break
+                }
             }
             if shouldSuppressNotRun(in: dict) {
                 dict["applicationState"] = inferredState(in: dict)
@@ -33,12 +60,12 @@ enum ObserveNormalization {
             return dict
         }
         if let array = value as? [Any] {
-            return array.map { rewriteValue($0, includeScreenshot: includeScreenshot) }
+            return array.map { rewriteValue($0, includeScreenshot: includeScreenshot, overlayShown: &overlayShown) }
         }
         if let text = value as? String, looksLikeJSONObject(text) {
             if let data = text.data(using: .utf8),
                let json = try? JSONSerialization.jsonObject(with: data) {
-                if let string = serialize(rewriteValue(json, includeScreenshot: includeScreenshot)) {
+                if let string = serialize(rewriteValue(json, includeScreenshot: includeScreenshot, overlayShown: &overlayShown)) {
                     return string
                 }
             }

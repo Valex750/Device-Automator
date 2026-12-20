@@ -184,7 +184,9 @@ Button 'Save' [Disabled] @201,532
 | `The app is not in front: …` | Another app or SpringBoard (Home Screen, app switcher, system alert) is showing. |
 | `applicationState` | `Running` when a live tree was captured. Do not reinstall because of `NotRun` if `hierarchyPath` is set. |
 | `hierarchyPath` | The full `.txt` accessibility dump. Search it for anything the lines below leave out. |
-| `screenshotPath` | `observe` only; gestures do not return it. **Do not open**: PNG fallback only after the text procedure below has failed. |
+| `screenshotPath` | `observe` only; gestures do not return it, except while `unreadableOverlay` is shown. **Do not open**: PNG fallback only after the text procedure below has failed. |
+| `unreadableOverlay` | Present only when a system overlay covers the screen and the tree cannot see inside it (e.g. a Passwords/AutoFill sheet). Follow the [overlay procedure](#system-overlay-the-one-screenshot-exception). |
+| `overlayCleared` | Present once, on the first result after an `unreadableOverlay` result whose dump has a live `Application` and a `Window` again. Return to the text-first procedure. A result with neither field while an overlay was shown means the dump was missing, empty, or incomplete: `observe` again. |
 | Element lines | Type, `'label'`, `#identifier`, `placeholder '…'`, `=value`, `[Selected]` / `[Disabled]` / `[Focused]` (has the keyboard), `@x,y`. Each part is left out when there is nothing to say. |
 | `(N hidden …)` | Labelled elements under a bar or off the window. Scroll to reach them. |
 | `(N more lines omitted …)` | The screen did not fit. `Other` elements go first, then images, then text, and controls last. |
@@ -245,6 +247,15 @@ Then you may open `screenshotPath`. After a gesture, call `observe` first to get
 
 "Layout," "see if it loaded," and "confirm the screen" are **not** failures of the text. A `NavigationBar` identifier, `StaticText` label, or `Application, pid:` line already answers those.
 
+### System overlay: the one screenshot exception
+
+Some system overlays are drawn by another process that SpringBoard embeds (the Passwords "Sign In / Use Password" sheet, for example). Xcode dumps SpringBoard but not the embedded view, so the tree shows `Application bundle identifier: com.apple.springboard`, a `SBTransientOverlayWindow`, and only bare `Other` nodes. When that happens the result carries `unreadableOverlay`, and gestures return `screenshotPath` too:
+
+1. Open `screenshotPath` and decide how to handle the overlay (dismiss it, accept it, or report it if it blocks the task).
+2. Tap its button by estimating from the screenshot, in points: `x = fraction of image width × window width`, `y = fraction of image height × window height`. The warning gives the window size.
+3. Check the gesture's result. Still `unreadableOverlay`: the overlay is still up, so estimate again or report. Neither field: the dump was missing, empty, or incomplete, so `observe` again.
+4. Only `overlayCleared` means the overlay is gone and the tree is readable. From then on the normal text-first procedure applies again: read the screen lines, tap their `@x,y`, and do not open PNGs. The screenshot was permission for that overlay only, not for the rest of the task.
+
 The `screenshot` **tool** is a CoreDevice connectivity check for runtimes that lack Device Interaction. Do not call it while `observe` works.
 
 ## Tools (21)
@@ -302,7 +313,7 @@ Before considering a UI-visible change done, prove it in the iOS Simulator from 
 2. Read the returned screen lines (`observe` returns them too, when nothing was installed) and quote the ones that matter in your report. Grep the `.txt` at `hierarchyPath` only for something they leave out.
 3. `tap` using that line's `@x,y` (or `hitPoint` in the `.txt`). Coordinates never come from pixels.
 4. Every gesture returns the new screen and says `(was: …)`, `(changed)` or `(no change)`. Do not `observe` again unless it looks partial or is still loading.
-5. Do not open `screenshotPath` or call `screenshot` unless the screen lines and the `.txt` cannot answer (no label/identifier, or color/overlap/clipping with no tree field). Say which pattern missed. The tree wins over the image.
+5. Do not open `screenshotPath` or call `screenshot` unless the screen lines and the `.txt` cannot answer (no label/identifier, or color/overlap/clipping with no tree field). Say which pattern missed. The tree wins over the image. Exception: a result with `unreadableOverlay` — use the screenshot for that overlay only, and go back to the screen lines once a result carries `overlayCleared`.
 6. On failure: fix the app, `install_and_run`, repeat from step 2. Cap at 5 attempts; same symptom twice with no new evidence: stop and report the lines.
 7. Leave the session open across rebuilds. Wedged: `reset_session`, then `observe`. Never kill DeviceAutomator. Never modify Device Automator.
 8. `applicationState: NotRun` with a live `hierarchyPath` is not a reason to reinstall. A first-use Xcode "Allow" dialog needs a human: stop and ask.

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 
@@ -118,6 +119,96 @@ enum SelfTests {
         } else {
             expect(false, "could not build the nested fixture")
         }
+
+        // A Passwords sheet as Xcode dumps it: SpringBoard, bare Others under a status bar.
+        let overlay = """
+        Application bundle identifier: com.apple.springboard
+        Application UI orientation: Portrait
+        Application, pid: 23881, label: ' '
+         Window, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'SBTransientOverlayWindow', hitPoint: {201.0, 437.0}
+          Other, {{0.0, 0.0}, {402.0, 874.0}}, hitPoint: {201.0, 437.0}
+           StatusBar, {{0.0, 0.0}, {402.0, 54.0}}, hitPoint: {201.0, 27.0}
+            StaticText, {{58.0, 21.7}, {47.7, 21.7}}, label: '12:36', hitPoint: {81.8, 32.5}
+           Other, {{0.0, 0.0}, {402.0, 874.0}}, hitPoint: {201.0, 437.0}
+            Other, {{0.0, 0.0}, {804.0, 1748.0}}, hitPoint: {201.0, 437.0}
+        """
+        let finding = UnreadableOverlay.detect(in: overlay)
+        expect(finding?.window == "SBTransientOverlayWindow", "bare SpringBoard overlay is unreadable: \(String(describing: finding))")
+        expect(finding?.size == CGSize(width: 402, height: 874), "overlay size comes from its Window frame")
+        let alert = overlay.replacingOccurrences(
+            of: "    Other, {{0.0, 0.0}, {804.0, 1748.0}}",
+            with: "    Button, {{20.0, 780.0}, {362.0, 50.0}}, label: 'Allow'"
+        )
+        expect(UnreadableOverlay.detect(in: alert) == nil, "a SpringBoard alert with readable buttons is not flagged")
+        let appTree = """
+        Application bundle identifier: com.example.app
+        Application, pid: 62609, label: 'MyApp'
+         Window, {{0.0, 0.0}, {402.0, 874.0}}, hitPoint: {201.0, 437.0}
+          Button, {{20.0, 100.0}, {100.0, 44.0}}, label: 'Log In', hitPoint: {70.0, 122.0}
+         Window, {{0.0, 0.0}, {402.0, 874.0}}, hitPoint: {201.0, 437.0}
+          Other, {{0.0, 0.0}, {402.0, 874.0}}, hitPoint: {201.0, 437.0}
+        """
+        expect(UnreadableOverlay.detect(in: appTree) == nil, "an app's own empty spare window is not flagged")
+        expect(
+            UnreadableOverlay.detect(in: " Other, {{0.0, 0.0}, {10.0, 10.0}}, isRemoteLeafPlaceholder: true") != nil,
+            "Xcode's remote placeholder marker is flagged"
+        )
+
+        let dumps = FileManager.default.temporaryDirectory.appendingPathComponent("device-automator-selftest-\(getpid())")
+        try FileManager.default.createDirectory(at: dumps, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dumps) }
+        let overlayFile = dumps.appendingPathComponent("overlay-hierarchy.txt")
+        let appFile = dumps.appendingPathComponent("app-hierarchy.txt")
+        try overlay.write(to: overlayFile, atomically: true, encoding: .utf8)
+        try appTree.write(to: appFile, atomically: true, encoding: .utf8)
+        var overlayShown = false
+        let warned = ObserveNormalization.rewrite(#"{"hierarchyPath":"\#(overlayFile.path)"}"#, includeScreenshot: true, overlayShown: &overlayShown)
+        expect(warned.contains("unreadableOverlay") && overlayShown, "an overlay tree carries unreadableOverlay: \(warned)")
+        let missingFile = dumps.appendingPathComponent("missing-hierarchy.txt").path
+        expect(UnreadableOverlay.scan(fileAt: missingFile) == .noTree, "a missing dump is a read failure, not clear")
+        let emptyFile = dumps.appendingPathComponent("empty-hierarchy.txt")
+        let partialFile = dumps.appendingPathComponent("partial-hierarchy.txt")
+        try "".write(to: emptyFile, atomically: true, encoding: .utf8)
+        try "Device orientation: Unknown\n------------------------\nApplication bundle identifier: com.example.app\n"
+            .write(to: partialFile, atomically: true, encoding: .utf8)
+        expect(UnreadableOverlay.scan(fileAt: appFile.path) == .clear, "a dump with an Application and a Window is clear")
+        for file in [emptyFile, partialFile] {
+            expect(UnreadableOverlay.scan(fileAt: file.path) == .noTree, "\(file.lastPathComponent) is not clear")
+            let rewritten = ObserveNormalization.rewrite(#"{"hierarchyPath":"\#(file.path)"}"#, includeScreenshot: true, overlayShown: &overlayShown)
+            expect(
+                !rewritten.contains("overlayCleared") && overlayShown,
+                "\(file.lastPathComponent) during an overlay does not clear it: \(rewritten)"
+            )
+        }
+        let unread = ObserveNormalization.rewrite(#"{"hierarchyPath":"\#(missingFile)"}"#, includeScreenshot: true, overlayShown: &overlayShown)
+        expect(
+            !unread.contains("overlayCleared") && !unread.contains("unreadableOverlay") && overlayShown,
+            "an unreadable dump during an overlay neither clears nor re-warns: \(unread)"
+        )
+        let cleared = ObserveNormalization.rewrite(#"{"hierarchyPath":"\#(appFile.path)"}"#, includeScreenshot: true, overlayShown: &overlayShown)
+        expect(cleared.contains("overlayCleared") && !overlayShown, "the first tree after an overlay carries overlayCleared: \(cleared)")
+        let quiet = ObserveNormalization.rewrite(#"{"hierarchyPath":"\#(appFile.path)"}"#, includeScreenshot: true, overlayShown: &overlayShown)
+        expect(!quiet.contains("overlayCleared") && !quiet.contains("unreadableOverlay"), "later trees carry neither field")
+
+        // A gesture drops screenshotPath, except while an overlay is up: it is the only way to read it.
+        var gestureOverlay = false
+        let overlayGesture = ObserveNormalization.rewrite(
+            #"{"hierarchyPath":"\#(overlayFile.path)","screenshotPath":"/tmp/shot.png"}"#,
+            includeScreenshot: false, overlayShown: &gestureOverlay
+        )
+        expect(overlayGesture.contains(#""screenshotPath" :"#) && gestureOverlay, "a gesture keeps screenshotPath during an overlay: \(overlayGesture)")
+        let clearGesture = ObserveNormalization.rewrite(
+            #"{"hierarchyPath":"\#(appFile.path)","screenshotPath":"/tmp/shot.png"}"#,
+            includeScreenshot: false, overlayShown: &gestureOverlay
+        )
+        expect(
+            !clearGesture.contains(#""screenshotPath" :"#) && clearGesture.contains("overlayCleared"),
+            "a gesture drops screenshotPath again once the overlay is cleared: \(clearGesture)"
+        )
+        let overlayReading = ScreenReading(result: warned)
+        let overlayText = overlayReading.screen?.text(fields: overlayReading.fields, previous: nil, targetBundleID: "com.example.app") ?? ""
+        expect(overlayText.contains("unreadableOverlay: "), "the screen text carries the overlay warning: \(overlayText)")
+        expect(!overlayText.contains("still be loading"), "an overlay is not reported as a loading screen: \(overlayText)")
 
         let twoWindows = """
         * tabIdentifier: windowtab1, workspacePath: /Users/me/Other/Other.xcodeproj
@@ -483,6 +574,12 @@ enum SelfTests {
         expect(running.count == 2, "only Xcode GUI processes are found, not its helpers: \(running)")
         expect(running.first?.pid == 37372 && running.first?.appPath == "/Applications/Xcode_27.1.app", "the GUI app path and pid are parsed")
         expect(running.last?.appPath == "/Users/me/Apps/Xcode Beta.app", "an app path with a space and launch arguments is parsed")
+        expect(XcodeToolchain.isTrustedBundle(owner: 0, mode: 0o755, currentUID: 501), "a root-owned Xcode is trusted")
+        expect(XcodeToolchain.isTrustedBundle(owner: 501, mode: 0o755, currentUID: 501), "an Xcode this user owns is trusted")
+        expect(!XcodeToolchain.isTrustedBundle(owner: 502, mode: 0o755, currentUID: 501), "another user's Xcode is not trusted")
+        expect(!XcodeToolchain.isTrustedBundle(owner: 501, mode: 0o775, currentUID: 501), "a group-writable Xcode is not trusted")
+        expect(!XcodeToolchain.isTrustedBundle(owner: 0, mode: 0o757, currentUID: 501), "a world-writable Xcode is not trusted")
+        expect(!XcodeToolchain.isTrustedBundle(atPath: "/nonexistent/Xcode.app", currentUID: 501), "a missing bundle is not trusted")
 
         let deviceJSON = #"""
         {"result":{"devices":[

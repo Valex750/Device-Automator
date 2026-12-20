@@ -102,7 +102,9 @@ struct ScreenSummary: Equatable {
 
         var tail: [String] = []
         if hiddenCount > 0 { tail.append("(\(hiddenCount) hidden offscreen or under bars)") }
-        if !hasElements {
+        if fields.contains(where: { $0.key == "unreadableOverlay" }) {
+            // The overlay is why nothing is listed; its warning already says what to do.
+        } else if !hasElements {
             tail.append("(no elements could be read: open hierarchyPath, or call observe again)")
         } else if lines.isEmpty {
             tail.append("(nothing labelled on screen: the app may still be loading; call observe again)")
@@ -261,6 +263,8 @@ struct ScreenReading {
     private(set) var screen: ScreenSummary?
     /// Process of the app the dump belongs to. Not part of the screen: a relaunch does not change it.
     private(set) var appPID: Int32?
+    /// Whether `result` carries `unreadableOverlay`, or an overlay before it is not yet cleared.
+    var overlayShown = false
 
     init(result: String) {
         self.result = result
